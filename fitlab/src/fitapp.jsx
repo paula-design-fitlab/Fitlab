@@ -1706,7 +1706,24 @@ function CalendarScreen({profile,profiles,sessions,setSessions,routines,exercise
 
 
 /* ─── FREE WORKOUT (Rutina libre) ────────────── */
-function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines,setRoutines,onFinish,T}){
+function ExitDialog({nSets,onSave,onDiscard,onCancel,T}){
+  return(
+    <div style={{position:"fixed",inset:0,background:"#000a",zIndex:300,display:"flex",alignItems:"center",justifyContent:"center",padding:20}}>
+      <div style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:18,padding:22,width:"100%",maxWidth:380}}>
+        <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:19,fontWeight:800,marginBottom:6}}>¿Salir del entreno?</div>
+        <div style={{fontSize:13,color:T.sub,marginBottom:18}}>
+          {nSets>0?`Has apuntado ${nSets} serie${nSets===1?"":"s"}. ¿Quieres guardarlas?`:"Todavía no has apuntado ninguna serie."}
+        </div>
+        {nSets>0&&<Btn T={T} onClick={onSave} full style={{marginBottom:10}}>✓ Guardar y salir</Btn>}
+        <Btn T={T} onClick={onDiscard} variant="ghost" full style={{marginBottom:10}}>{nSets>0?"Salir sin guardar":"Salir"}</Btn>
+        <Btn T={T} onClick={onCancel} variant="ghost" full>Seguir entrenando</Btn>
+      </div>
+    </div>
+  );
+}
+
+function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines,setRoutines,onFinish,onDiscard,T}){
+  const[showExit,setShowExit]=useState(false);
   const[exList,setExList]=useState([]); // [{varId, sets:[{kg,reps,feel}]}]
   const[picking,setPicking]=useState(exList.length===0);
   const[pickFilter,setPickFilter]=useState("Todos");
@@ -1783,6 +1800,7 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
             <div style={{fontSize:11,color:T.sub,fontWeight:600}}>RUTINA LIBRE</div>
             <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:18,fontWeight:800,color:T.text}}>Elige un ejercicio</div>
           </div>
+          {exList.length===0&&<Btn T={T} onClick={onDiscard} variant="ghost" style={{fontSize:13,padding:"9px 14px"}}>Salir</Btn>}
         </div>
         <div style={{display:"flex",gap:8,overflowX:"auto",paddingBottom:12,marginBottom:14}}>
           {["Todos",...MUSCLE_GROUPS].map(g=><Chip key={g} T={T} color={T.accent} active={pickFilter===g} onClick={()=>setPickFilter(g)}>{g}</Chip>)}
@@ -1830,9 +1848,10 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
   return(
     <div className="page" style={{padding:"0 16px 100px"}}>
       {viewerSrc&&<ImageViewer src={viewerSrc} onClose={()=>setViewerSrc(null)}/>}
+      {showExit&&<ExitDialog T={T} nSets={totalSets} onSave={()=>{setShowExit(false);confirmFinish();}} onDiscard={onDiscard} onCancel={()=>setShowExit(false)}/>}
       <div style={{padding:"20px 0 16px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
         <div><div style={{fontSize:11,color:T.sub,fontWeight:600}}>RUTINA LIBRE</div><div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:20,fontWeight:800}}>{totalSets} series · {exList.length} ejercicios</div></div>
-        <Btn T={T} onClick={confirmFinish} variant="ghost" style={{fontSize:13,padding:"9px 14px"}}>Terminar</Btn>
+        <Btn T={T} onClick={()=>setShowExit(true)} variant="ghost" style={{fontSize:13,padding:"9px 14px"}}>Salir</Btn>
       </div>
 
       <div style={{display:"flex",gap:8,overflowX:"auto",paddingBottom:12,marginBottom:16}}>
@@ -1888,7 +1907,8 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
 }
 
 /* ─── WORKOUT ────────────────────────────────── */
-function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exercises,onFinish,onPause,T}){
+function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exercises,onFinish,onDiscard,onPause,T}){
+  const[showExit,setShowExit]=useState(false);
   const routine=getRoutine(session.routineId,routines);
   const[step,setStep]=useState(0);
   const[setsPerEx,setSetsPerEx]=useState({}); // {stepIndex: [sets]}
@@ -1952,11 +1972,12 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
   return(
     <div className="page" style={{padding:"0 16px 100px"}}>
       {viewerSrc&&<ImageViewer src={viewerSrc} onClose={()=>setViewerSrc(null)}/>}
+      {showExit&&<ExitDialog T={T} nSets={logs.filter(l=>l.sessionId===session.id).length} onSave={onFinish} onDiscard={onDiscard} onCancel={()=>setShowExit(false)}/>}
       <div style={{padding:"20px 0 16px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
         <div><div style={{fontSize:11,color:T.sub,fontWeight:600}}>ENTRENANDO</div><div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:22,fontWeight:800}}>{routine?.name}</div></div>
         <div style={{display:"flex",gap:8}}>
           {onPause&&<Btn T={T} onClick={onPause} variant="ghost" style={{fontSize:13,padding:"9px 14px"}}>⏸ Pausar</Btn>}
-          <Btn T={T} onClick={onFinish} variant="ghost" style={{fontSize:13,padding:"9px 14px"}}>Terminar</Btn>
+          <Btn T={T} onClick={()=>setShowExit(true)} variant="ghost" style={{fontSize:13,padding:"9px 14px"}}>Salir</Btn>
         </div>
       </div>
       <div style={{height:4,background:T.border,borderRadius:999,marginBottom:20}}>
@@ -2987,6 +3008,7 @@ export default function App(){
   };
 
   // Start a workout. If the session isn't in the DB yet (free workout / "start now"), create it first.
+  const adhocRef = useRef(new Set());
   const startWorkout = async (s) => {
     let session = s;
     if(Number(s.id)>1000000000000 && !sessionsRef.current.find(x=>x.id===s.id)){
@@ -2994,6 +3016,7 @@ export default function App(){
       const realId = await createSessionInDB(s);
       if(!realId){ alert("⚠️ No hay conexión con la base de datos. No se puede empezar el entreno ahora mismo."); setSessionsState(sessionsRef.current.filter(x=>x.id!==s.id)); return; }
       session = {...s,id:realId};
+      adhocRef.current.add(realId);
     }
     setActiveWorkout(session); setWorkoutPaused(false);
   };
@@ -3027,6 +3050,22 @@ export default function App(){
   const accentColor=liveProfile?(ACCENT_OPTIONS[liveProfile.accentIdx]?.val||"#c8f060"):"#c8f060";
   const T=makeTheme(accentColor);
 
+  // Exit without saving: remove this session's series; delete the session itself if it was created on the spot
+  const discardWorkout=async()=>{
+    if(activeWorkout){
+      const id=activeWorkout.id;
+      if(Number(id)<1000000000000){
+        await sb.delete("registro_series",`sesion_id=eq.${id}`);
+        if(adhocRef.current.has(id)||activeWorkout.routineId==="free"){
+          await sb.delete("sesiones",`id=eq.${id}`);
+          setSessionsState(sessionsRef.current.filter(x=>x.id!==id));
+        }
+      }
+      setLogsState(prev=>prev.filter(l=>l.sessionId!==id));
+    }
+    setActiveWorkout(null);setWorkoutPaused(false);setTab("home");
+  };
+
   const finishWorkout=async()=>{
     if(activeWorkout){
       const updated=sessionsRef.current.map(s=>s.id===activeWorkout.id?{...s,status:"done"}:s);
@@ -3059,8 +3098,8 @@ export default function App(){
       </div>
       {activeWorkout&&!workoutPaused?(
         activeWorkout.routineId==="free"
-          ?<FreeWorkoutScreen session={activeWorkout} profile={liveProfile} logs={logs} setLogsState={setLogsState} exercises={exercises} routines={routines} setRoutines={setRoutines} onFinish={finishWorkout} T={T}/>
-          :<WorkoutScreen session={activeWorkout} profile={liveProfile} logs={logs} setLogs={setLogs} setLogsState={setLogsState} routines={routines} exercises={exercises} onFinish={finishWorkout} onPause={()=>setWorkoutPaused(true)} T={T}/>
+          ?<FreeWorkoutScreen session={activeWorkout} profile={liveProfile} logs={logs} setLogsState={setLogsState} exercises={exercises} routines={routines} setRoutines={setRoutines} onFinish={finishWorkout} onDiscard={discardWorkout} T={T}/>
+          :<WorkoutScreen session={activeWorkout} profile={liveProfile} logs={logs} setLogs={setLogs} setLogsState={setLogsState} routines={routines} exercises={exercises} onFinish={finishWorkout} onDiscard={discardWorkout} onPause={()=>setWorkoutPaused(true)} T={T}/>
       ):(
         <>
           {activeWorkout&&workoutPaused&&(
