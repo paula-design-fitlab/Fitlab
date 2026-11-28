@@ -316,10 +316,10 @@ const Btn=({children,onClick,variant="primary",style,full,T})=>{
   const v={primary:{background:T.accent,color:"#000",fontWeight:700,border:"none"},ghost:{background:"transparent",color:T.text,border:`1px solid ${T.border}`},danger:{background:"#ff444418",color:"#ff5555",border:"1px solid #ff444430"}};
   return <button onClick={onClick} className="tap" style={{...v[variant],borderRadius:14,padding:"13px 20px",fontSize:14,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",gap:6,width:full?"100%":"auto",...style}}>{children}</button>;
 };
-const Input=({label,value,onChange,type="text",placeholder,style,T})=>(
+const Input=({label,value,onChange,type="text",placeholder,style,T,small})=>(
   <div style={{display:"flex",flexDirection:"column",gap:5,...style}}>
     {label&&<div style={{fontSize:11,color:T.sub,fontWeight:600,letterSpacing:.6}}>{label.toUpperCase()}</div>}
-    <input type={type} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder} style={{background:"#1c1c22",border:`1px solid ${T.border}`,borderRadius:11,padding:"11px 14px",color:T.text,fontSize:15,outline:"none"}}/>
+    <input type={type} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder} inputMode={type==="number"?"decimal":undefined} style={{background:"#1c1c22",border:`1px solid ${T.border}`,borderRadius:small?9:11,padding:small?"7px 10px":"11px 14px",color:T.text,fontSize:small?14:15,outline:"none",width:"100%",boxSizing:"border-box"}}/>
   </div>
 );
 const Badge=({children,color,T})=>(<span style={{background:color+"20",color,border:`1px solid ${color}35`,borderRadius:999,padding:"2px 9px",fontSize:11,fontWeight:700,}}>{children}</span>);
@@ -1737,13 +1737,13 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
     newList[activeIdx]={...newList[activeIdx],sets:[...newList[activeIdx].sets,s]};
     setExList(newList);
     setKg("");setReps("");
-    try{
-      const res=await sb.post("registro_series",{
-        sesion_id:session.id,usuario_id:profile.id,variacion_id:newList[activeIdx].varId,
-        serie:newList[activeIdx].sets.length,peso_kg:s.kg,repeticiones:s.reps,sensacion:s.feel
-      });
-      setLogsState(prev=>[...prev,{id:s.id,userId:profile.id,sessionId:session.id,varId:newList[activeIdx].varId,set:newList[activeIdx].sets.length,kg:s.kg,reps:s.reps,feel:s.feel}]);
-    }catch(e){console.error("Error guardando serie:",e);}
+    const varId=newList[activeIdx].varId, setN=newList[activeIdx].sets.length;
+    const res=await sb.post("registro_series",{
+      sesion_id:session.id,usuario_id:profile.id,variacion_id:varId,
+      serie:setN,peso_kg:s.kg,repeticiones:s.reps,sensacion:s.feel
+    });
+    if(!res||!res[0]){ alert("⚠️ No se ha podido guardar esta serie. Revisa la conexión e inténtalo de nuevo."); }
+    setLogsState(prev=>[...prev,{id:res&&res[0]?res[0].id:s.id,userId:profile.id,sessionId:session.id,varId,set:setN,kg:s.kg,reps:s.reps,feel:s.feel}]);
   };
 
   const totalSets=exList.reduce((a,e)=>a+e.sets.length,0);
@@ -1872,9 +1872,9 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
 
         <Card T={T}>
           <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:12}}>SERIE {active.sets.length+1}</div>
-          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
-            <Input T={T} label="Kilos" value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
-            <Input T={T} label="Reps" value={reps} onChange={setReps} type="number" placeholder="0"/>
+          <div style={{display:"grid",gridTemplateColumns:"96px 96px",gap:10,marginBottom:12}}>
+            <Input small T={T} label="Kilos" value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
+            <Input small T={T} label="Reps" value={reps} onChange={setReps} type="number" placeholder="0"/>
           </div>
           <div style={{fontSize:11,color:T.sub,fontWeight:600,marginBottom:8}}>SENSACIÓN</div>
           <div style={{display:"flex",gap:8,marginBottom:14,flexWrap:"wrap"}}>
@@ -1924,14 +1924,17 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
     setSets([...sets,s]);
     setLogsState(prev=>[...prev,s]);
     setKg("");setReps("");
-    // Save directly to Supabase
-    try{
-      await sb.post("registro_series",{
-        sesion_id:s.sessionId, usuario_id:s.userId,
-        variacion_id:s.varId, serie:s.set,
-        peso_kg:s.kg, repeticiones:s.reps, sensacion:s.feel
-      });
-    }catch(e){console.error("Error guardando serie:",e);}
+    // Save directly to Supabase and keep the real DB id (needed to edit/delete later)
+    const res=await sb.post("registro_series",{
+      sesion_id:s.sessionId, usuario_id:s.userId,
+      variacion_id:s.varId, serie:s.set,
+      peso_kg:s.kg, repeticiones:s.reps, sensacion:s.feel
+    });
+    if(res&&res[0]){
+      const realId=res[0].id;
+      setLogsState(prev=>prev.map(l=>l.id===s.id?{...l,id:realId}:l));
+      setSetsPerEx(prev=>({...prev,[step]:(prev[step]||[]).map(x=>x.id===s.id?{...x,id:realId}:x)}));
+    } else { alert("⚠️ No se ha podido guardar esta serie. Revisa la conexión e inténtalo de nuevo."); }
     if(sets.length+1>=targetSets&&step+1<routine.exercises.length)
       setTimeout(()=>{setStep(step+1);setSwappedVarId(null);setKg("");setReps("");},400);
   };
@@ -2105,9 +2108,9 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
         {sets.length<targetSets&&(
           <Card T={T}>
             <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:12}}>SERIE {sets.length+1} DE {targetSets}</div>
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
-              <Input T={T} label="Kilos" value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
-              <Input T={T} label="Reps"  value={reps} onChange={setReps} type="number" placeholder={lastReps?String(lastReps):"0"}/>
+            <div style={{display:"grid",gridTemplateColumns:"96px 96px",gap:10,marginBottom:12}}>
+              <Input small T={T} label="Kilos" value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
+              <Input small T={T} label="Reps"  value={reps} onChange={setReps} type="number" placeholder={lastReps?String(lastReps):"0"}/>
             </div>
             <div style={{fontSize:11,color:T.sub,fontWeight:600,marginBottom:8}}>SENSACIÓN</div>
             <div style={{display:"flex",gap:8,marginBottom:14,flexWrap:"wrap"}}>
@@ -2859,7 +2862,9 @@ export default function App(){
   const[activeWorkout,setActiveWorkout]=useState(null);
   const[workoutPaused,setWorkoutPaused]=useState(false);
   const[reviewingSession,setReviewingSession]=useState(null);
-  const[sessions,setSessionsState]=useState([]);
+  const[sessions,setSessionsRaw]=useState([]);
+  const sessionsRef=useRef([]);
+  const setSessionsState=(next)=>{sessionsRef.current=next;setSessionsRaw(next);};
   const[logs,setLogsState]=useState([]);
   const[exercises,setExercises]=useState(EXERCISES_INIT);
   const[loading,setLoading]=useState(true);
@@ -2944,58 +2949,53 @@ export default function App(){
     }
   };
 
+  const sessionToDB = (x) => ({
+    usuario_id:x.userId, rutina_id:x.routineId==="free"?null:x.routineId,
+    fecha:x.date, hora:x.hora||null, estado:x.status, objetivo:x.objetivo||"",
+    es_libre:x.routineId==="free",
+    group_id:x.groupId||null, group_participants:x.groupParticipants||null
+  });
+
+  // Creates a session in the DB and swaps the temporary local id for the real one
+  const createSessionInDB = async (x) => {
+    const res = await sb.post("sesiones", sessionToDB(x));
+    if(!res || !res[0]) return null;
+    const realId = res[0].id;
+    setSessionsState(sessionsRef.current.map(y=>y.id===x.id?{...y,id:realId}:y));
+    setActiveWorkout(w=>w&&w.id===x.id?{...w,id:realId}:w);
+    return realId;
+  };
+
   const setSessions = async (newSessions) => {
-    // Use functional update with ref to always compare against the LATEST state,
-    // not a stale closure value
-    setSessionsState(prevSessions => {
-      const oldSessions = prevSessions;
+    const oldSessions = sessionsRef.current;   // always the latest, never stale
+    setSessionsState(newSessions);
+    if(!dbReady) return;
+    const added = newSessions.filter(s => !oldSessions.find(x=>x.id===s.id));
+    const deleted = oldSessions.filter(s => !newSessions.find(x=>x.id===s.id));
+    for(const d of deleted){
+      if(Number(d.id)>1000000000000) continue;
+      await sb.delete("sesiones",`id=eq.${d.id}`);
+    }
+    for(const s of newSessions){
+      const old = oldSessions.find(x=>x.id===s.id);
+      if(!old || Number(s.id)>1000000000000) continue;
+      const fieldsChanged = old.date!==s.date || old.routineId!==s.routineId || old.objetivo!==s.objetivo || old.hora!==s.hora;
+      if(fieldsChanged) await sb.patch("sesiones",`id=eq.${s.id}`,sessionToDB(s));
+      else if(old.status!==s.status) await sb.patch("sesiones",`id=eq.${s.id}`,{estado:s.status});
+    }
+    for(const a of added) await createSessionInDB(a);
+  };
 
-      // Detect additions (new sessions not in old state)
-      const addedList = newSessions.filter(s => !oldSessions.find(x=>x.id===s.id));
-      addedList.forEach(async (added) => {
-        if(!dbReady) return;
-        try{
-          await sb.post("sesiones",{
-            usuario_id:added.userId, rutina_id:added.routineId==="free"?null:added.routineId,
-            fecha:added.date, hora:added.hora||null, estado:added.status, objetivo:added.objetivo||"",
-            es_libre:added.routineId==="free",
-            group_id:added.groupId||null,
-            group_participants:added.groupParticipants||null
-          });
-        }catch(e){console.error("Error creando sesión:",e);}
-      });
-
-      // Detect deletions (sessions in old state but not in new)
-      const deletedList = oldSessions.filter(s => !newSessions.find(x=>x.id===s.id));
-      deletedList.forEach(async (deleted) => {
-        if(!dbReady) return;
-        try{ await sb.delete("sesiones",`id=eq.${deleted.id}`); }
-        catch(e){console.error("Error borrando sesión:",e);}
-      });
-
-      // Detect updates (same id, different content)
-      newSessions.forEach(async (s) => {
-        const old = oldSessions.find(x=>x.id===s.id);
-        if(!old) return; // it's an addition, already handled
-        if(!dbReady) return;
-        const statusChanged = old.status !== s.status;
-        const fieldsChanged = old.date!==s.date || old.routineId!==s.routineId || old.objetivo!==s.objetivo || old.hora!==s.hora;
-        if(statusChanged && !fieldsChanged) {
-          try{ await sb.patch("sesiones",`id=eq.${s.id}`,{estado:s.status}); }
-          catch(e){console.error("Error actualizando estado:",e);}
-        } else if(fieldsChanged) {
-          try{
-            await sb.patch("sesiones",`id=eq.${s.id}`,{
-              fecha:s.date, hora:s.hora||null, rutina_id:s.routineId==="free"?null:s.routineId,
-              objetivo:s.objetivo||"", es_libre:s.routineId==="free", estado:s.status,
-              group_id:s.groupId||null, group_participants:s.groupParticipants||null
-            });
-          }catch(e){console.error("Error actualizando sesión:",e);}
-        }
-      });
-
-      return newSessions;
-    });
+  // Start a workout. If the session isn't in the DB yet (free workout / "start now"), create it first.
+  const startWorkout = async (s) => {
+    let session = s;
+    if(Number(s.id)>1000000000000 && !sessionsRef.current.find(x=>x.id===s.id)){
+      setSessionsState([...sessionsRef.current, s]);
+      const realId = await createSessionInDB(s);
+      if(!realId){ alert("⚠️ No hay conexión con la base de datos. No se puede empezar el entreno ahora mismo."); setSessionsState(sessionsRef.current.filter(x=>x.id!==s.id)); return; }
+      session = {...s,id:realId};
+    }
+    setActiveWorkout(session); setWorkoutPaused(false);
   };
 
   const setLogs = async (newLogs) => {
@@ -3029,7 +3029,7 @@ export default function App(){
 
   const finishWorkout=async()=>{
     if(activeWorkout){
-      const updated=sessions.map(s=>s.id===activeWorkout.id?{...s,status:"done"}:s);
+      const updated=sessionsRef.current.map(s=>s.id===activeWorkout.id?{...s,status:"done"}:s);
       await setSessions(updated);
     }
     setActiveWorkout(null);setWorkoutPaused(false);setTab("home");
@@ -3073,9 +3073,9 @@ export default function App(){
               <span style={{background:"#000",color:T.accent,borderRadius:8,padding:"4px 12px",fontSize:12}}>Volver ▶</span>
             </div>
           )}
-          {tab==="home"&&<HomeScreen profile={liveProfile} sessions={sessions} logs={logs} routines={routines} exercises={exercises} onStartWorkout={s=>{setActiveWorkout(s);setWorkoutPaused(false);}} onGoTo={setTab} T={T}/>}
+          {tab==="home"&&<HomeScreen profile={liveProfile} sessions={sessions} logs={logs} routines={routines} exercises={exercises} onStartWorkout={startWorkout} onGoTo={setTab} T={T}/>}
           {tab==="library"&&<LibraryScreen exercises={exercises} setExercises={setExercises} T={T}/>}
-          {tab==="routines"&&<RoutinesScreen profile={liveProfile} profiles={profiles} routines={routines} setRoutines={setRoutines} exercises={exercises} setExercises={setExercises} onStartWorkout={s=>{setActiveWorkout(s);setWorkoutPaused(false);}} T={T}/>}
+          {tab==="routines"&&<RoutinesScreen profile={liveProfile} profiles={profiles} routines={routines} setRoutines={setRoutines} exercises={exercises} setExercises={setExercises} onStartWorkout={startWorkout} T={T}/>}
           {tab==="calendar"&&<CalendarScreen profile={liveProfile} profiles={profiles} sessions={sessions} setSessions={setSessions} routines={routines} exercises={exercises} T={T}/>}
           {tab==="progress"&&<ProgressScreen profile={liveProfile} logs={logs} setLogs={setLogs} exercises={exercises} sessions={sessions} T={T}/>}
           {tab==="ia"&&<AIScreen profile={liveProfile} exercises={exercises} routines={routines} setRoutines={setRoutines} logs={logs} T={T}/>}
