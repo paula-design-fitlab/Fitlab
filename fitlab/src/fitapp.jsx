@@ -354,30 +354,60 @@ function RestBar({timer,T}){
   );
 }
 
-function HoldTimer({target,onDone,T}){
-  const[startAt,setStartAt]=useState(null);
-  const[now,setNow]=useState(0);
-  const beeped=useRef(false);
+function HoldTimer({initial,onDone,T}){
+  // Cuenta atrás para ejercicios por tiempo (plancha...): eliges los segundos, 5 s para colocarte y a aguantar
+  const PREP=5;
+  const[secs,setSecs]=useState(initial>0?initial:60);
+  const[phase,setPhase]=useState("idle"); // idle | prep | run
+  const[endAt,setEndAt]=useState(null);
+  const[runStart,setRunStart]=useState(null);
+  const[now,setNow]=useState(Date.now());
   useEffect(()=>{
-    if(!startAt) return;
+    if(phase==="idle") return;
     const id=setInterval(()=>setNow(Date.now()),200);
     return ()=>clearInterval(id);
-  },[startAt]);
-  const secs=startAt?Math.floor((now-startAt)/1000):0;
+  },[phase]);
+  const left=endAt?Math.max(0,Math.ceil((endAt-now)/1000)):0;
   useEffect(()=>{
-    if(startAt&&target>0&&secs>=target&&!beeped.current){beeped.current=true;beep(2);buzz([200,100,200]);}
-  },[secs,startAt,target]);
-  const toggle=()=>{
-    if(startAt){onDone(Math.max(1,secs));setStartAt(null);}
-    else{unlockAudio();beeped.current=false;const t=Date.now();setNow(t);setStartAt(t);}
+    if(phase==="prep"&&left===0){
+      beep(1);buzz(150);
+      const t=Date.now();setRunStart(t);setEndAt(t+secs*1000);setNow(t);setPhase("run");
+    } else if(phase==="run"&&left===0){
+      beep(3);buzz([300,150,300,150,300]);
+      onDone(secs);setPhase("idle");setEndAt(null);
+    }
+  },[left,phase]);
+  const begin=()=>{unlockAudio();const t=Date.now();setNow(t);setEndAt(t+PREP*1000);setPhase("prep");};
+  const stopEarly=()=>{
+    if(phase==="run"&&runStart){onDone(Math.max(1,Math.round((Date.now()-runStart)/1000)));}
+    setPhase("idle");setEndAt(null);
   };
-  const reached=target>0&&secs>=target;
+  const change=d=>setSecs(v=>Math.max(5,Math.min(600,v+d)));
+  const fmt=n=>`${Math.floor(n/60)}:${String(n%60).padStart(2,"0")}`;
+  const bs={background:T.surface,border:`1px solid ${T.border}`,borderRadius:10,padding:"10px 0",width:52,color:T.text,fontSize:14,fontWeight:700,cursor:"pointer"};
+  const box={background:T.surface,border:`1px solid ${phase==="idle"?T.border:T.accent}`,borderRadius:14,padding:"12px",marginBottom:12};
+  if(phase==="idle") return(
+    <div style={box}>
+      <div style={{fontSize:11,color:T.sub,fontWeight:600,marginBottom:8}}>CUENTA ATRÁS</div>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,marginBottom:10}}>
+        <button onClick={()=>change(-15)} className="tap" style={bs}>−15</button>
+        <button onClick={()=>change(-5)} className="tap" style={bs}>−5</button>
+        <div style={{flex:1,textAlign:"center",fontFamily:"'Plus Jakarta Sans'",fontSize:26,fontWeight:800,fontVariantNumeric:"tabular-nums"}}>{fmt(secs)}</div>
+        <button onClick={()=>change(5)} className="tap" style={bs}>+5</button>
+        <button onClick={()=>change(15)} className="tap" style={bs}>+15</button>
+      </div>
+      <Btn T={T} onClick={begin} full>▶ Empezar</Btn>
+    </div>
+  );
+  const isPrep=phase==="prep";
+  const pct=isPrep?left/PREP:left/secs;
   return(
-    <button onClick={toggle} className="tap" style={{width:"100%",marginBottom:12,padding:"12px",borderRadius:12,
-      border:`1px solid ${startAt?T.accent:T.border}`,background:startAt?T.accent+"22":T.surface,
-      color:startAt||reached?T.accent:T.text,fontWeight:700,fontSize:15,cursor:"pointer",fontVariantNumeric:"tabular-nums"}}>
-      {startAt?`⏹ Parar · ${secs} s${target?` / ${target} s`:""}`:`⏱ Empezar a contar${target?` (objetivo ${target} s)`:""}`}
-    </button>
+    <div style={box}>
+      <div style={{fontSize:11,color:T.accent,fontWeight:700,marginBottom:4,textAlign:"center"}}>{isPrep?"PREPÁRATE…":"¡AGUANTA!"}</div>
+      <div style={{textAlign:"center",fontFamily:"'Plus Jakarta Sans'",fontSize:44,fontWeight:800,color:isPrep?T.sub:T.accent,fontVariantNumeric:"tabular-nums",lineHeight:1.1}}>{isPrep?left:fmt(left)}</div>
+      <div style={{height:4,background:T.border,borderRadius:999,margin:"10px 0 12px"}}><div style={{height:"100%",width:`${pct*100}%`,background:T.accent,borderRadius:999,transition:"width .2s linear"}}/></div>
+      <Btn T={T} onClick={stopEarly} variant="ghost" full>{isPrep?"Cancelar":"⏹ Parar aquí"}</Btn>
+    </div>
   );
 }
 function getWeekDates(offset=0){
@@ -2021,7 +2051,7 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
 
         <Card T={T}>
           <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:12}}>SERIE {active.sets.length+1}</div>
-          {timed&&<HoldTimer T={T} target={0} onDone={sec=>setReps(String(sec))}/>}
+          {timed&&<HoldTimer key={activeIdx+"-"+active.sets.length} T={T} initial={lastLog?Number(lastLog.reps)||60:60} onDone={sec=>setReps(String(sec))}/>}
           <div style={{display:"grid",gridTemplateColumns:"96px 96px",gap:10,marginBottom:12}}>
             <Input small T={T} label={timed?"Kilos (opc.)":"Kilos"} value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
             <Input small T={T} label={timed?"Segundos":"Reps"} value={reps} onChange={setReps} type="number" placeholder={timed&&lastLog?String(lastLog.reps):"0"}/>
@@ -2266,7 +2296,7 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
         {sets.length<targetSets&&(
           <Card T={T}>
             <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:12}}>SERIE {sets.length+1} DE {targetSets}</div>
-            {timed&&<HoldTimer key={step+"-"+sets.length} T={T} target={targetSecs} onDone={sec=>setReps(String(sec))}/>}
+            {timed&&<HoldTimer key={step+"-"+sets.length+"-"+effectiveVarId} T={T} initial={targetSecs||Number(lastReps)||60} onDone={sec=>setReps(String(sec))}/>}
             <div style={{display:"grid",gridTemplateColumns:"96px 96px",gap:10,marginBottom:12}}>
               <Input small T={T} label={timed?"Kilos (opc.)":"Kilos"} value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
               <Input small T={T} label={timed?"Segundos":"Reps"} value={reps} onChange={setReps} type="number" placeholder={lastReps?String(lastReps):"0"}/>
