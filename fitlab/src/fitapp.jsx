@@ -38,7 +38,7 @@ const profileFromDB = p => ({
 
 const exerciseFromDB = (exs, vars) => exs.map(e => ({
   id: e.id, name: e.nombre, primary: e.grupo_principal, secondary: e.grupo_secundario,
-  emoji: e.emoji||"💪", photo: e.foto_url||"",
+  emoji: e.emoji||"💪", photo: e.foto_url||"", timed: !!e.por_tiempo,
   variations: vars.filter(v=>v.ejercicio_id===e.id).map(v=>({
     id: v.id, name: v.nombre, material: v.material||"", photo: v.foto_url||"",
     video: v.video_url||"", notes: v.notas||""
@@ -274,6 +274,112 @@ const fmtShort=d=>new Date(d+"T12:00:00").toLocaleDateString("es-ES",{weekday:"s
 const fmtDay=d=>new Date(d+"T12:00:00").toLocaleDateString("es-ES",{weekday:"long",day:"numeric",month:"long"});
 function getVar(varId,exs){if(!varId||!exs)return null;const sid=String(varId);for(const e of exs)for(const v of e.variations)if(String(v.id)===sid)return{...v,exercise:e};return null;}
 function getRoutine(id,rts){return rts.find(r=>r.id===id);}
+const isTimedVar=(varId,exs)=>!!getVar(varId,exs)?.exercise?.timed;
+const fmtSet=(l,exs)=>{
+  if(isTimedVar(l.varId,exs)){const kg=Number(l.kg)||0;return (kg>0?`${kg} kg · `:"")+`${l.reps} s`;}
+  return `${l.kg} kg · ${l.reps} reps`;
+};
+
+/* ─── RELOJES: descanso y tiempo de aguante ─── */
+let _audioCtx=null;
+function unlockAudio(){
+  try{
+    if(!_audioCtx){const C=window.AudioContext||window.webkitAudioContext;if(C)_audioCtx=new C();}
+    if(_audioCtx&&_audioCtx.state==="suspended")_audioCtx.resume();
+  }catch(e){}
+}
+function beep(times=3){
+  try{
+    if(!_audioCtx)return;
+    const t0=_audioCtx.currentTime;
+    for(let i=0;i<times;i++){
+      const o=_audioCtx.createOscillator(),g=_audioCtx.createGain(),t=t0+i*0.35;
+      o.type="sine";o.frequency.value=880;
+      g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(0.5,t+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+0.25);
+      o.connect(g);g.connect(_audioCtx.destination);o.start(t);o.stop(t+0.3);
+    }
+  }catch(e){}
+}
+function buzz(pattern){try{if(navigator.vibrate)navigator.vibrate(pattern);}catch(e){}}
+const REST_KEY="fitlab_rest_secs";
+const getRestSecs=()=>{try{const v=+localStorage.getItem(REST_KEY);return v>=15&&v<=600?v:90;}catch(e){return 90;}};
+const saveRestSecs=v=>{try{localStorage.setItem(REST_KEY,String(v));}catch(e){}};
+
+function useRestTimer(){
+  const[endAt,setEndAt]=useState(null);
+  const[total,setTotal]=useState(90);
+  const[now,setNow]=useState(Date.now());
+  const firedRef=useRef(false);
+  useEffect(()=>{
+    if(!endAt) return;
+    const id=setInterval(()=>setNow(Date.now()),250);
+    return ()=>clearInterval(id);
+  },[endAt]);
+  const left=endAt?Math.max(0,Math.ceil((endAt-now)/1000)):0;
+  useEffect(()=>{
+    if(endAt&&left===0&&!firedRef.current){
+      firedRef.current=true;beep(3);buzz([300,150,300,150,300]);
+      const myEnd=endAt;
+      setTimeout(()=>setEndAt(e=>e===myEnd?null:e),5000);
+    }
+  },[left,endAt]);
+  const start=()=>{unlockAudio();const secs=getRestSecs();firedRef.current=false;setTotal(secs);setNow(Date.now());setEndAt(Date.now()+secs*1000);};
+  const adjust=d=>{
+    if(!endAt) return;
+    const nt=Math.max(15,Math.min(600,total+d));
+    saveRestSecs(nt);setEndAt(e=>e+(nt-total)*1000);setTotal(nt);firedRef.current=false;
+  };
+  const stop=()=>setEndAt(null);
+  return {active:!!endAt,left,total,start,adjust,stop};
+}
+
+function RestBar({timer,T}){
+  if(!timer.active) return null;
+  const done=timer.left===0;
+  const mm=Math.floor(timer.left/60), ss=String(timer.left%60).padStart(2,"0");
+  const pct=timer.total?timer.left/timer.total:0;
+  const bs={background:T.surface,border:`1px solid ${T.border}`,borderRadius:10,padding:"9px 10px",color:T.text,fontSize:13,fontWeight:700,cursor:"pointer"};
+  return(
+    <div style={{position:"fixed",left:"50%",transform:"translateX(-50%)",bottom:"calc(84px + env(safe-area-inset-bottom))",width:"calc(100% - 24px)",maxWidth:460,zIndex:250,
+      background:done?"#1d2a12":T.card,border:`1px solid ${done?T.accent:T.border}`,borderRadius:16,padding:"10px 12px",display:"flex",alignItems:"center",gap:8,boxShadow:"0 8px 24px #000b"}}>
+      <div style={{flex:1,minWidth:0}}>
+        <div style={{fontSize:10,color:done?T.accent:T.sub,fontWeight:700,letterSpacing:.5}}>{done?"¡A POR LA SIGUIENTE!":"DESCANSO"}</div>
+        <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:26,fontWeight:800,color:done?T.accent:T.text,fontVariantNumeric:"tabular-nums",lineHeight:1.1}}>{mm}:{ss}</div>
+        <div style={{height:3,background:T.border,borderRadius:999,marginTop:5}}><div style={{height:"100%",width:`${pct*100}%`,background:T.accent,borderRadius:999,transition:"width .25s linear"}}/></div>
+      </div>
+      {!done&&<button onClick={()=>timer.adjust(-15)} className="tap" style={bs}>−15</button>}
+      {!done&&<button onClick={()=>timer.adjust(15)} className="tap" style={bs}>+15</button>}
+      <button onClick={timer.stop} className="tap" style={{...bs,background:done?T.accent:T.surface,color:done?"#000":T.text}}>{done?"OK":"Saltar"}</button>
+    </div>
+  );
+}
+
+function HoldTimer({target,onDone,T}){
+  const[startAt,setStartAt]=useState(null);
+  const[now,setNow]=useState(0);
+  const beeped=useRef(false);
+  useEffect(()=>{
+    if(!startAt) return;
+    const id=setInterval(()=>setNow(Date.now()),200);
+    return ()=>clearInterval(id);
+  },[startAt]);
+  const secs=startAt?Math.floor((now-startAt)/1000):0;
+  useEffect(()=>{
+    if(startAt&&target>0&&secs>=target&&!beeped.current){beeped.current=true;beep(2);buzz([200,100,200]);}
+  },[secs,startAt,target]);
+  const toggle=()=>{
+    if(startAt){onDone(Math.max(1,secs));setStartAt(null);}
+    else{unlockAudio();beeped.current=false;const t=Date.now();setNow(t);setStartAt(t);}
+  };
+  const reached=target>0&&secs>=target;
+  return(
+    <button onClick={toggle} className="tap" style={{width:"100%",marginBottom:12,padding:"12px",borderRadius:12,
+      border:`1px solid ${startAt?T.accent:T.border}`,background:startAt?T.accent+"22":T.surface,
+      color:startAt||reached?T.accent:T.text,fontWeight:700,fontSize:15,cursor:"pointer",fontVariantNumeric:"tabular-nums"}}>
+      {startAt?`⏹ Parar · ${secs} s${target?` / ${target} s`:""}`:`⏱ Empezar a contar${target?` (objetivo ${target} s)`:""}`}
+    </button>
+  );
+}
 function getWeekDates(offset=0){
   const d=new Date();d.setDate(d.getDate()-((d.getDay()+6)%7)+offset*7);
   return Array.from({length:7},(_,i)=>{const x=new Date(d);x.setDate(d.getDate()+i);return x.toISOString().split("T")[0];});
@@ -537,6 +643,14 @@ function LibraryScreen({exercises,setExercises,T}){
   const EMOJIS_EX=["💪","🍑","🦵","🏋️","🔥","🏃","🧘","🎯","⬆️","🔄","🤸","🏊"];
   const MATERIALS=["Máquina","Multipower","Barra libre","Mancuerna","Polea","Kettlebells","Banda elástica","Peso corporal","Banco plano","Banco inclinado","Esterilla","Discos","Cajón pliométrico"];
 
+  const toggleTimed=async()=>{
+    const val=!selected.timed;
+    setSelected({...selected,timed:val});
+    setExercises(exercises.map(e=>e.id===selected.id?{...e,timed:val}:e));
+    const res=await sb.patch("ejercicios",`id=eq.${selected.id}`,{por_tiempo:val});
+    if(!res||!res[0]) alert("⚠️ No se ha podido guardar el cambio. Revisa la conexión.");
+  };
+
   const saveNewExercise=async()=>{
     if(!newExName.trim()) return;
     const autoEmoji=MUSCLE_EMOJI[newExPrimary]||"💪";
@@ -673,6 +787,15 @@ function LibraryScreen({exercises,setExercises,T}){
               await sb.delete("ejercicios",`id=eq.${selected.id}`);
             } catch(e){ console.error("Error:",e); }
           }} className="tap" style={{background:"#ff444415",border:"1px solid #ff444430",borderRadius:8,padding:"5px 10px",color:"#ff5555",fontSize:12,cursor:"pointer"}}>🗑 Eliminar</button>
+        </div>
+        <div onClick={toggleTimed} className="tap" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,background:T.card,border:`1px solid ${T.border}`,borderRadius:12,padding:"12px 14px",marginBottom:16,cursor:"pointer"}}>
+          <div>
+            <div style={{fontSize:14,fontWeight:600}}>⏱ Se mide por tiempo</div>
+            <div style={{fontSize:12,color:T.sub,marginTop:2}}>{selected.timed?"Apuntas segundos en vez de repeticiones":"Apuntas repeticiones"}</div>
+          </div>
+          <div style={{width:44,height:26,borderRadius:999,background:selected.timed?T.accent:T.border,position:"relative",flexShrink:0,transition:".2s"}}>
+            <div style={{position:"absolute",top:3,left:selected.timed?21:3,width:20,height:20,borderRadius:"50%",background:"#fff",transition:".2s"}}/>
+          </div>
         </div>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
           <SectionTitle T={T}>VARIACIONES</SectionTitle>
@@ -976,7 +1099,7 @@ function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExer
                       <button onClick={()=>removeREx(e.varId)} className="tap" style={{background:"#ff444415",border:"1px solid #ff444430",borderRadius:8,padding:"4px 8px",color:"#ff5555",fontSize:12,cursor:"pointer"}}>✕</button>
                     </div>
                     <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8}}>
-                      {[["Series",e.sets,"sets"],["Reps",e.reps,"reps"],["RIR",e.rir,"rir"]].map(([label,val,field])=>(
+                      {[["Series",e.sets,"sets"],[v?.exercise?.timed?"Segundos":"Reps",e.reps,"reps"],["RIR",e.rir,"rir"]].map(([label,val,field])=>(
                         <div key={field}>
                           <div style={{fontSize:10,color:T.muted,fontWeight:600,marginBottom:4}}>{label.toUpperCase()}</div>
                           <input type="number" value={val} min="0" onChange={ev=>updateRExField(e.varId,field,ev.target.value)}
@@ -1001,7 +1124,7 @@ function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExer
                 {v&&v.photo&&v.photo.length>0?<img src={v.photo} alt="" style={{width:44,height:44,objectFit:"cover",borderRadius:8,flexShrink:0}}/>:<div style={{width:44,height:44,borderRadius:8,background:T.surface,display:"flex",alignItems:"center",justifyContent:"center",fontSize:22,flexShrink:0}}>{v&&v.exercise?v.exercise.emoji:""}</div>}
                 <div style={{flex:1}}>
                   <div style={{fontWeight:600,fontSize:14,lineHeight:1.3,color:T.text}}>{v?v.name:""}</div>
-                  <div style={{color:T.sub,fontSize:12,marginTop:3}}>{e.sets} series · {e.reps} reps · RIR {e.rir}</div>
+                  <div style={{color:T.sub,fontSize:12,marginTop:3}}>{e.sets} series · {e.reps} {v?.exercise?.timed?"s":"reps"} · RIR {e.rir}</div>
                 </div>
               </Card>
             );})}
@@ -1157,7 +1280,7 @@ function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExer
                 </div>
                 {/* Series, reps, rir */}
                 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8}}>
-                  {[["Series",e.sets,"sets"],["Reps",e.reps,"reps"],["RIR",e.rir,"rir"]].map(([label,val,field])=>(
+                  {[["Series",e.sets,"sets"],[v?.exercise?.timed?"Segundos":"Reps",e.reps,"reps"],["RIR",e.rir,"rir"]].map(([label,val,field])=>(
                     <div key={field}>
                       <div style={{fontSize:10,color:T.muted,fontWeight:600,marginBottom:4}}>{label.toUpperCase()}</div>
                       <input type="number" value={val} min="0" onChange={ev=>updateExField(e.varId,field,ev.target.value)}
@@ -1724,6 +1847,7 @@ function ExitDialog({nSets,onSave,onDiscard,onCancel,T}){
 
 function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines,setRoutines,onFinish,onDiscard,T}){
   const[showExit,setShowExit]=useState(false);
+  const rest=useRestTimer();
   const[exList,setExList]=useState([]); // [{varId, sets:[{kg,reps,feel}]}]
   const[picking,setPicking]=useState(exList.length===0);
   const[pickFilter,setPickFilter]=useState("Todos");
@@ -1748,8 +1872,11 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
   };
 
   const logSet=async()=>{
-    if(!kg||!reps||activeIdx===null) return;
-    const s={kg:+kg,reps:+reps,feel,id:Date.now()};
+    if(activeIdx===null) return;
+    const timedNow=isTimedVar(exList[activeIdx].varId,exercises);
+    if((!timedNow&&!kg)||!reps) return;
+    const s={kg:+kg||0,reps:+reps,feel,id:Date.now()};
+    rest.start();
     const newList=[...exList];
     newList[activeIdx]={...newList[activeIdx],sets:[...newList[activeIdx].sets,s]};
     setExList(newList);
@@ -1843,12 +1970,15 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
 
   const active=exList[activeIdx];
   const v=active?getVar(active.varId,exercises):null;
-  const lastWeight=active?(()=>{const pl=logs.filter(l=>l.userId===profile.id&&l.varId===active.varId&&l.sessionId!==session.id);return pl.length>0?pl[pl.length-1].kg:null;})():null;
+  const lastLog=active?(()=>{const pl=logs.filter(l=>l.userId===profile.id&&l.varId===active.varId&&l.sessionId!==session.id);return pl.length>0?pl[pl.length-1]:null;})():null;
+  const lastWeight=lastLog?lastLog.kg:null;
+  const timed=!!v?.exercise?.timed;
 
   return(
     <div className="page" style={{padding:"0 16px 100px"}}>
       {viewerSrc&&<ImageViewer src={viewerSrc} onClose={()=>setViewerSrc(null)}/>}
       {showExit&&<ExitDialog T={T} nSets={totalSets} onSave={()=>{setShowExit(false);confirmFinish();}} onDiscard={onDiscard} onCancel={()=>setShowExit(false)}/>}
+      <RestBar timer={rest} T={T}/>
       <div style={{padding:"20px 0 16px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
         <div><div style={{fontSize:11,color:T.sub,fontWeight:600}}>RUTINA LIBRE</div><div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:20,fontWeight:800}}>{totalSets} series · {exList.length} ejercicios</div></div>
         <Btn T={T} onClick={()=>setShowExit(true)} variant="ghost" style={{fontSize:13,padding:"9px 14px"}}>Salir</Btn>
@@ -1871,8 +2001,8 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
           {v.photo&&v.photo.length>4&&<img src={v.photo} alt="" onClick={()=>setViewerSrc(v.photo)} style={{width:"100%",height:140,objectFit:"cover",borderRadius:10,marginBottom:12,cursor:"zoom-in"}}/>}
           <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:18,fontWeight:800}}>{v.name}</div>
           <div style={{color:T.sub,fontSize:13,marginTop:4}}>{v.exercise?.primary}</div>
-          {lastWeight&&<div style={{marginTop:8,background:T.blue+"15",border:`1px solid ${T.blue}33`,borderRadius:8,padding:"5px 10px",display:"inline-block"}}>
-            <span style={{fontSize:11,color:T.blue,fontWeight:700}}>Última vez: {lastWeight}kg</span>
+          {lastLog&&<div style={{marginTop:8,background:T.blue+"15",border:`1px solid ${T.blue}33`,borderRadius:8,padding:"5px 10px",display:"inline-block"}}>
+            <span style={{fontSize:11,color:T.blue,fontWeight:700}}>Última vez: {fmtSet(lastLog,exercises)}</span>
           </div>}
         </Card>
 
@@ -1882,7 +2012,7 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
             {active.sets.map((s,i)=>(
               <div key={i} style={{display:"flex",justifyContent:"space-between",alignItems:"center",background:T.card,border:`1px solid ${T.border}`,borderRadius:10,padding:"10px 14px",marginBottom:6}}>
                 <span style={{color:T.blue,fontWeight:700,fontSize:13}}>Serie {i+1}</span>
-                <span style={{fontSize:14}}>{s.kg} kg · {s.reps} reps</span>
+                <span style={{fontSize:14}}>{fmtSet({...s,varId:active.varId},exercises)}</span>
                 <Badge color={T.blue} T={T}>{s.feel}</Badge>
               </div>
             ))}
@@ -1891,9 +2021,10 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
 
         <Card T={T}>
           <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:12}}>SERIE {active.sets.length+1}</div>
+          {timed&&<HoldTimer T={T} target={0} onDone={sec=>setReps(String(sec))}/>}
           <div style={{display:"grid",gridTemplateColumns:"96px 96px",gap:10,marginBottom:12}}>
-            <Input small T={T} label="Kilos" value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
-            <Input small T={T} label="Reps" value={reps} onChange={setReps} type="number" placeholder="0"/>
+            <Input small T={T} label={timed?"Kilos (opc.)":"Kilos"} value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
+            <Input small T={T} label={timed?"Segundos":"Reps"} value={reps} onChange={setReps} type="number" placeholder={timed&&lastLog?String(lastLog.reps):"0"}/>
           </div>
           <div style={{fontSize:11,color:T.sub,fontWeight:600,marginBottom:8}}>SENSACIÓN</div>
           <div style={{display:"flex",gap:8,marginBottom:14,flexWrap:"wrap"}}>
@@ -1909,6 +2040,7 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
 /* ─── WORKOUT ────────────────────────────────── */
 function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exercises,onFinish,onDiscard,onPause,T}){
   const[showExit,setShowExit]=useState(false);
+  const rest=useRestTimer();
   const routine=getRoutine(session.routineId,routines);
   const[step,setStep]=useState(0);
   const[setsPerEx,setSetsPerEx]=useState({}); // {stepIndex: [sets]}
@@ -1937,10 +2069,14 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
   const prevLogs=logs.filter(l=>l.userId===profile.id&&l.varId===effectiveVarId&&l.sessionId!==session.id);
   const lastWeight=prevLogs.length>0?prevLogs[prevLogs.length-1].kg:null;
   const lastReps=prevLogs.length>0?prevLogs[prevLogs.length-1].reps:null;
+  const timed=!!curVar?.exercise?.timed;
+  const targetSecs=timed?(parseInt(curEx?.reps)||0):0;
 
   const logSet=async()=>{
-    if(!kg||!reps)return;
-    const s={id:Date.now(),userId:profile.id,sessionId:session.id,varId:effectiveVarId,set:sets.length+1,kg:+kg,reps:+reps,feel};
+    if((!timed&&!kg)||!reps)return;
+    const s={id:Date.now(),userId:profile.id,sessionId:session.id,varId:effectiveVarId,set:sets.length+1,kg:+kg||0,reps:+reps,feel};
+    const isVeryLast=sets.length+1>=targetSets&&step+1>=(routine?.exercises.length||0);
+    if(!isVeryLast) rest.start();
     setSets([...sets,s]);
     setLogsState(prev=>[...prev,s]);
     setKg("");setReps("");
@@ -1973,6 +2109,7 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
     <div className="page" style={{padding:"0 16px 100px"}}>
       {viewerSrc&&<ImageViewer src={viewerSrc} onClose={()=>setViewerSrc(null)}/>}
       {showExit&&<ExitDialog T={T} nSets={logs.filter(l=>l.sessionId===session.id).length} onSave={onFinish} onDiscard={onDiscard} onCancel={()=>setShowExit(false)}/>}
+      <RestBar timer={rest} T={T}/>
       <div style={{padding:"20px 0 16px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
         <div><div style={{fontSize:11,color:T.sub,fontWeight:600}}>ENTRENANDO</div><div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:22,fontWeight:800}}>{routine?.name}</div></div>
         <div style={{display:"flex",gap:8}}>
@@ -2009,9 +2146,9 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
             <div style={{flex:1}}>
               <div style={{fontSize:11,color:T.sub,fontWeight:600}}>EJERCICIO {step+1} / {routine.exercises.length}</div>
               <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:18,fontWeight:800,marginTop:4}}>{curVar.name}</div>
-              <div style={{color:T.sub,fontSize:13,marginTop:4}}>Objetivo: {targetSets} series · {curEx.reps} reps · RIR {curEx.rir}</div>
+              <div style={{color:T.sub,fontSize:13,marginTop:4}}>Objetivo: {targetSets} series · {curEx.reps} {timed?"s":"reps"} · RIR {curEx.rir}</div>
               {lastWeight&&<div style={{marginTop:8,background:T.blue+"15",border:`1px solid ${T.blue}33`,borderRadius:8,padding:"5px 10px",display:"inline-block"}}>
-                <span style={{fontSize:11,color:T.blue,fontWeight:700}}>Última vez: {lastWeight}kg × {lastReps} reps</span>
+                <span style={{fontSize:11,color:T.blue,fontWeight:700}}>Última vez: {fmtSet(prevLogs[prevLogs.length-1],exercises)}</span>
               </div>}
             </div>
             <div style={{display:"flex",flexDirection:"column",alignItems:"flex-end",gap:8}}>
@@ -2104,7 +2241,7 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
                   <div style={{fontSize:12,color:T.accent,fontWeight:700,marginBottom:8}}>Editando serie {i+1}</div>
                   <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
                     <Input T={T} label="Kilos" value={editKg} onChange={setEditKg} type="number"/>
-                    <Input T={T} label="Reps" value={editReps} onChange={setEditReps} type="number"/>
+                    <Input T={T} label={timed?"Segundos":"Reps"} value={editReps} onChange={setEditReps} type="number"/>
                   </div>
                   <div style={{display:"flex",gap:8}}>
                     <Btn T={T} onClick={()=>saveEditSet(i)} full style={{fontSize:12,padding:"9px"}}>✓ Guardar</Btn>
@@ -2114,7 +2251,7 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
               ):(
                 <div key={i} style={{display:"flex",justifyContent:"space-between",alignItems:"center",background:T.card,border:`1px solid ${T.border}`,borderRadius:10,padding:"10px 14px",marginBottom:6}}>
                   <span style={{color:T.blue,fontWeight:700,fontSize:13}}>Serie {i+1}</span>
-                  <span style={{fontSize:14}}>{s.kg} kg · {s.reps} reps</span>
+                  <span style={{fontSize:14}}>{fmtSet(s,exercises)}</span>
                   <div style={{display:"flex",gap:6,alignItems:"center"}}>
                     <Badge color={T.blue} T={T}>{s.feel}</Badge>
                     <button onClick={()=>{setEditingSet(i);setEditKg(String(s.kg));setEditReps(String(s.reps));}} className="tap"
@@ -2129,9 +2266,10 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
         {sets.length<targetSets&&(
           <Card T={T}>
             <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:12}}>SERIE {sets.length+1} DE {targetSets}</div>
+            {timed&&<HoldTimer key={step+"-"+sets.length} T={T} target={targetSecs} onDone={sec=>setReps(String(sec))}/>}
             <div style={{display:"grid",gridTemplateColumns:"96px 96px",gap:10,marginBottom:12}}>
-              <Input small T={T} label="Kilos" value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
-              <Input small T={T} label="Reps"  value={reps} onChange={setReps} type="number" placeholder={lastReps?String(lastReps):"0"}/>
+              <Input small T={T} label={timed?"Kilos (opc.)":"Kilos"} value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
+              <Input small T={T} label={timed?"Segundos":"Reps"} value={reps} onChange={setReps} type="number" placeholder={lastReps?String(lastReps):"0"}/>
             </div>
             <div style={{fontSize:11,color:T.sub,fontWeight:600,marginBottom:8}}>SENSACIÓN</div>
             <div style={{display:"flex",gap:8,marginBottom:14,flexWrap:"wrap"}}>
@@ -2352,7 +2490,7 @@ function ProgressScreen({profile,logs,setLogs,exercises,sessions,T}){
                     ):(
                       <div key={l.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",background:T.surface,borderRadius:8,padding:"7px 10px",marginBottom:4}}>
                         <span style={{fontSize:12,color:T.sub}}>Serie {l.set}</span>
-                        <span style={{fontSize:13,fontWeight:600}}>{l.kg} kg · {l.reps} reps</span>
+                        <span style={{fontSize:13,fontWeight:600}}>{fmtSet(l,exercises)}</span>
                         <div style={{display:"flex",gap:4}}>
                           <button onClick={()=>{setEditingLog(l.id);setEditLogKg(String(l.kg));setEditLogReps(String(l.reps));}} className="tap"
                             style={{background:"none",border:`1px solid ${T.border}`,borderRadius:6,padding:"2px 7px",color:T.sub,fontSize:11,cursor:"pointer"}}>✏️</button>
@@ -2420,7 +2558,7 @@ function ProgressScreen({profile,logs,setLogs,exercises,sessions,T}){
                               ):(
                                 <div key={l.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4}}>
                                   <span style={{fontSize:11,color:T.muted}}>Serie {l.set}</span>
-                                  <span style={{fontSize:12}}>{l.kg}kg × {l.reps} reps</span>
+                                  <span style={{fontSize:12}}>{fmtSet(l,exercises)}</span>
                                   <div style={{display:"flex",gap:4}}>
                                     <button onClick={()=>{setEditingLog(l.id);setEditLogKg(String(l.kg));setEditLogReps(String(l.reps));}} className="tap"
                                       style={{background:"none",border:`1px solid ${T.border}`,borderRadius:5,padding:"1px 6px",color:T.sub,fontSize:10,cursor:"pointer"}}>✏️</button>
@@ -2597,7 +2735,7 @@ Crea una rutina con 4-7 ejercicios. Responde SOLO con este JSON sin texto adicio
     const recentLogs=myLogs.slice(-20);
     const logSummary=recentLogs.map(l=>{
       const v=exercises.flatMap(e=>e.variations).find(v=>v.id===l.varId);
-      return `${v?.name||l.varId}: ${l.kg}kg x ${l.reps} reps (${l.feel})`;
+      return `${v?.name||l.varId}: ${fmtSet(l,exercises)} (${l.feel})`;
     }).join(", ");
 
     const prompt=`Eres un entrenador personal experto y motivador. Analiza los últimos registros de entrenamiento y da un consejo personalizado en español.
@@ -2849,7 +2987,7 @@ function ReviewSessionScreen({session,profile,logs,setLogs,routines,exercises,on
                   <div key={l.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",
                     background:T.surface,borderRadius:8,padding:"8px 10px",marginBottom:4}}>
                     <span style={{fontSize:12,color:T.sub,fontWeight:600}}>Serie {l.set}</span>
-                    <span style={{fontSize:14,fontWeight:600}}>{l.kg} kg × {l.reps} reps</span>
+                    <span style={{fontSize:14,fontWeight:600}}>{fmtSet(l,exercises)}</span>
                     <div style={{display:"flex",gap:4,alignItems:"center"}}>
                       <Badge color={T.blue} T={T} style={{fontSize:10}}>{l.feel}</Badge>
                       <button onClick={()=>{setEditingLog(l.id);setEditKg(String(l.kg));setEditReps(String(l.reps));}}
