@@ -33,7 +33,8 @@ const sb = {
 /* ─── DATA TRANSFORMERS ──────────────────────────────────────────────────────── */
 const profileFromDB = p => ({
   id: p.id, name: p.nombre, emoji: p.emoji, accentIdx: p.accent_idx||0,
-  objetivo: p.objetivo||"Definir y tonificar", altura: p.altura, pesoInicio: p.peso_inicio
+  objetivo: p.objetivo||"Definir y tonificar", altura: p.altura, pesoInicio: p.peso_inicio,
+  hidden: !!p.oculto
 });
 
 const exerciseFromDB = (exs, vars) => exs.map(e => ({
@@ -250,7 +251,8 @@ const ROUTINES_INIT=[
     {varId:"V017",sets:3,reps:"10",rir:2},
   ]},
 ];
-const todayStr=()=>new Date().toISOString().split("T")[0];
+const ymdLocal=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+const todayStr=()=>ymdLocal(new Date());
 const SESSIONS_INIT=[
   {id:1,userId:1,date:todayStr(),routineId:1,status:"pending",objetivo:"Hipertrofia",sharedWith:[1]},
   {id:2,userId:1,date:"2026-06-03",routineId:2,status:"done",objetivo:"Fuerza",sharedWith:[1]},
@@ -340,7 +342,7 @@ function RestBar({timer,T}){
   const pct=timer.total?timer.left/timer.total:0;
   const bs={background:T.surface,border:`1px solid ${T.border}`,borderRadius:10,padding:"9px 10px",color:T.text,fontSize:13,fontWeight:700,cursor:"pointer"};
   return(
-    <div style={{position:"fixed",left:"50%",transform:"translateX(-50%)",bottom:"calc(84px + env(safe-area-inset-bottom))",width:"calc(100% - 24px)",maxWidth:460,zIndex:250,
+    <div style={{position:"fixed",left:"50%",transform:"translateX(-50%)",bottom:"calc(14px + env(safe-area-inset-bottom))",width:"calc(100% - 24px)",maxWidth:460,zIndex:250,
       background:done?"#1d2a12":T.card,border:`1px solid ${done?T.accent:T.border}`,borderRadius:16,padding:"10px 12px",display:"flex",alignItems:"center",gap:8,boxShadow:"0 8px 24px #000b"}}>
       <div style={{flex:1,minWidth:0}}>
         <div style={{fontSize:10,color:done?T.accent:T.sub,fontWeight:700,letterSpacing:.5}}>{done?"¡A POR LA SIGUIENTE!":"DESCANSO"}</div>
@@ -579,7 +581,8 @@ function HomeScreen({profile,sessions,logs,routines,exercises,onStartWorkout,onG
   const todaySess=sessions.filter(s=>s.userId===profile.id&&s.date===today);
   const doneSess=sessions.filter(s=>s.userId===profile.id&&s.status==="done");
   const weekStart=new Date();weekStart.setDate(weekStart.getDate()-((weekStart.getDay()+6)%7));
-  const weekSess=sessions.filter(s=>s.userId===profile.id&&s.status==="done"&&new Date(s.date)>=weekStart);
+  const weekStartStr=ymdLocal(weekStart);
+  const weekSess=sessions.filter(s=>s.userId===profile.id&&s.status==="done"&&s.date>=weekStartStr&&s.date<=today);
   const myLogs=logs.filter(l=>l.userId===profile.id);
   const weekLogVarIds=[...new Set(weekSess.flatMap(s=>logs.filter(l=>l.sessionId===s.id).map(l=>l.varId)))];
   const weekMuscles=[...new Set(weekLogVarIds.map(vid=>getVar(vid,exercises)?.exercise?.primary).filter(Boolean))];
@@ -637,7 +640,7 @@ function HomeScreen({profile,sessions,logs,routines,exercises,onStartWorkout,onG
       );})}
       <SectionTitle T={T}>ÚLTIMAS SESIONES</SectionTitle>
       <div className="stagger" style={{display:"flex",flexDirection:"column",gap:10}}>
-        {sessions.filter(s=>s.userId===profile.id&&s.status==="done").slice(0,3).map(s=>{const r=getRoutine(s.routineId,routines);return(
+        {sessions.filter(s=>s.userId===profile.id&&s.status==="done").sort((a,b)=>String(b.date).localeCompare(String(a.date))||b.id-a.id).slice(0,3).map(s=>{const r=getRoutine(s.routineId,routines);return(
           <Card key={s.id} T={T} style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
             <div style={{display:"flex",gap:12,alignItems:"center"}}>
               <div style={{fontSize:26}}>{r?.emoji}</div>
@@ -1344,16 +1347,16 @@ function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExer
           const ownerColor=ACCENT_OPTIONS[owner?.accentIdx]?.val||T.accent;
           return(
             <Card key={r.id} T={T} accent={r.colorHex}>
-              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}}>
-                <div style={{cursor:"pointer",flex:1}} onClick={()=>setSelected(r)}>
-                  <div style={{fontSize:28,marginBottom:6}}>{r.emoji}</div>
-                  <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:18,fontWeight:800,color:T.text}}>{r.name}</div>
-                  <div style={{color:T.sub,fontSize:13,marginTop:4}}>{r.exercises.length} ejercicios</div>
-                  {owner&&owner.id!==profile.id&&<div style={{display:"flex",alignItems:"center",gap:5,marginTop:6}}><span style={{fontSize:13}}>{owner.emoji}</span><span style={{fontSize:12,color:ownerColor,fontWeight:600}}>de {owner.name}</span></div>}
+              <div onClick={()=>setSelected(r)} className="tap" style={{display:"flex",alignItems:"center",gap:12,marginBottom:12,cursor:"pointer"}}>
+                <div style={{width:48,height:48,borderRadius:14,background:r.colorHex+"22",display:"flex",alignItems:"center",justifyContent:"center",fontSize:26,flexShrink:0}}>{r.emoji}</div>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:17,fontWeight:800,color:T.text,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{r.name}</div>
+                  <div style={{color:T.sub,fontSize:12,marginTop:3,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
+                    {r.exercises.length} ejercicios{(()=>{const m=[...new Set(r.exercises.map(e=>getVar(e.varId,exercises)?.exercise?.primary).filter(Boolean))];return m.length?" · "+m.join(", "):"";})()}
+                  </div>
+                  {owner&&owner.id!==profile.id&&<div style={{display:"flex",alignItems:"center",gap:5,marginTop:4}}><span style={{fontSize:12}}>{owner.emoji}</span><span style={{fontSize:12,color:ownerColor,fontWeight:600}}>de {owner.name}</span></div>}
                 </div>
-                <div style={{display:"flex",flexDirection:"column",alignItems:"flex-end",gap:6}}>
-                  {r.exercises.slice(0,3).map((e,i)=>{const v=getVar(e.varId,exercises);return v&&v.photo&&v.photo.length>0?<img key={i} src={v.photo} alt="" style={{width:36,height:36,objectFit:"cover",borderRadius:8,cursor:"pointer"}} onClick={()=>setSelected(r)}/>:<Badge key={i} color={r.colorHex} T={T} style={{cursor:"pointer"}} onClick={()=>setSelected(r)}>{v&&v.exercise?v.exercise.emoji:""}</Badge>;})}
-                </div>
+                <span style={{color:T.muted,fontSize:20,flexShrink:0}}>›</span>
               </div>
               <button onClick={()=>onStartWorkout&&onStartWorkout({id:Date.now(),userId:profile.id,routineId:r.id,date:new Date().toLocaleDateString("sv-SE"),status:"pending",objetivo:"",hora:""})} className="tap" style={{
                 width:"100%",background:r.colorHex,border:"none",borderRadius:10,padding:"10px",
@@ -1464,7 +1467,7 @@ function CalendarScreen({profile,profiles,sessions,setSessions,routines,exercise
             </div>
           </div>
           {/* Participantes en edición */}
-          <div>
+          <div style={{display:profiles&&profiles.some(p=>p.id!==profile.id)?"block":"none"}}>
             <button onClick={()=>setEditIsGroup(!editIsGroup)} className="tap" style={{
               display:"flex",alignItems:"center",gap:10,width:"100%",padding:"10px 14px",
               borderRadius:12,background:editIsGroup?T.blue+"15":T.surface,
@@ -1621,7 +1624,7 @@ function CalendarScreen({profile,profiles,sessions,setSessions,routines,exercise
                 borderRadius:14,overflow:"hidden",cursor:"pointer",
                 border:`1px solid ${isToday?T.accent:isSel?T.accent+"55":T.border}`,
                 background:isToday?T.accent+"08":T.card}}>
-                <div style={{display:"flex",alignItems:"center",gap:10,padding:"10px 14px",
+                <div style={{display:"flex",alignItems:"center",gap:10,padding:isEmpty?"6px 14px":"10px 14px",
                   borderBottom:isEmpty||!ds.some(s=>s.objetivo)?"none":`1px solid ${T.border}44`}}>
                   {/* Día */}
                   <div style={{display:"flex",flexDirection:"column",alignItems:"center",
@@ -1807,7 +1810,7 @@ function CalendarScreen({profile,profiles,sessions,setSessions,routines,exercise
               </div>
             </div>
             {/* Sesión grupal */}
-            <div>
+            <div style={{display:profiles&&profiles.some(p=>p.id!==profile.id)?"block":"none"}}>
               <button onClick={()=>setIsGroupSession(!isGroupSession)} className="tap" style={{
                 display:"flex",alignItems:"center",gap:10,width:"100%",padding:"10px 14px",
                 borderRadius:12,background:isGroupSession?T.blue+"15":T.surface,
@@ -2052,7 +2055,7 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
         <Card T={T}>
           <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:12}}>SERIE {active.sets.length+1}</div>
           {timed&&<HoldTimer key={activeIdx+"-"+active.sets.length} T={T} initial={lastLog?Number(lastLog.reps)||60:60} onDone={sec=>setReps(String(sec))}/>}
-          <div style={{display:"grid",gridTemplateColumns:"96px 96px",gap:10,marginBottom:12}}>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
             <Input small T={T} label={timed?"Kilos (opc.)":"Kilos"} value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
             <Input small T={T} label={timed?"Segundos":"Reps"} value={reps} onChange={setReps} type="number" placeholder={timed&&lastLog?String(lastLog.reps):"0"}/>
           </div>
@@ -2061,6 +2064,202 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
             {FEELS.map(f=><Chip key={f} T={T} color={T.accent} active={feel===f} onClick={()=>setFeel(f)}>{f}</Chip>)}
           </div>
           <Btn T={T} onClick={logSet} full>✓ Registrar serie</Btn>
+        </Card>
+      </>)}
+    </div>
+  );
+}
+
+/* ─── RESUMEN SEMANAL ─────────────────────────── */
+function WeeklySummary({profile,logs,sessions,routines,exercises,T}){
+  const[offset,setOffset]=useState(0);
+  const[ai,setAi]=useState(null);
+  const[aiLoading,setAiLoading]=useState(false);
+  const[aiError,setAiError]=useState(null);
+
+  const weekStart=(off)=>{const d=new Date();d.setHours(12,0,0,0);d.setDate(d.getDate()-((d.getDay()+6)%7)+off*7);return d;};
+  const ws=weekStart(offset);
+  const days=[...Array(7)].map((_,i)=>{const d=new Date(ws);d.setDate(ws.getDate()+i);return d;});
+  const startStr=ymdLocal(days[0]), endStr=ymdLocal(days[6]);
+  const pws=weekStart(offset-1), pStart=ymdLocal(pws);
+  const pEndD=new Date(pws);pEndD.setDate(pws.getDate()+6);const pEnd=ymdLocal(pEndD);
+  const aiKey=`fitlab_ai_week_${profile.id}_${startStr}`;
+
+  useEffect(()=>{
+    setAiError(null);
+    try{const c=localStorage.getItem(aiKey);setAi(c?JSON.parse(c):null);}catch(e){setAi(null);}
+  },[aiKey]);
+
+  const mySessions=sessions.filter(x=>x.userId===profile.id&&x.status==="done");
+  const dateOf={};mySessions.forEach(x=>{dateOf[x.id]=x.date;});
+  const myLogs=logs.filter(l=>l.userId===profile.id&&dateOf[l.sessionId]);
+  const inRange=(d,a,b)=>d>=a&&d<=b;
+
+  const weekSess=mySessions.filter(x=>inRange(x.date,startStr,endStr)).sort((a,b)=>a.date.localeCompare(b.date));
+  const prevSess=mySessions.filter(x=>inRange(x.date,pStart,pEnd));
+  const weekLogs=myLogs.filter(l=>inRange(dateOf[l.sessionId],startStr,endStr));
+  const prevLogs=myLogs.filter(l=>inRange(dateOf[l.sessionId],pStart,pEnd));
+  const vol=ls=>Math.round(ls.reduce((a,l)=>a+(isTimedVar(l.varId,exercises)?0:(Number(l.kg)||0)*(Number(l.reps)||0)),0));
+
+  const stats=[
+    {label:"Entrenos",val:weekSess.length,prev:prevSess.length,unit:""},
+    {label:"Series",val:weekLogs.length,prev:prevLogs.length,unit:""},
+    {label:"Volumen",val:vol(weekLogs),prev:vol(prevLogs),unit:" kg"},
+  ];
+
+  // Progreso: mejor serie de esta semana frente a la última vez que hiciste el ejercicio antes
+  // En los ejercicios asistidos (máquina de dominadas/fondos) menos kilos = menos ayuda = mejor
+  const isAssisted=varId=>{const v=getVar(varId,exercises);return /asistid/i.test(`${v?.name||""} ${v?.exercise?.name||""}`);};
+  const better=(a,b,timed,assisted)=>{
+    if(!b) return true;
+    if(timed) return (+a.reps>+b.reps)||(+a.reps===+b.reps&&+a.kg>+b.kg);
+    if(assisted) return (+a.kg<+b.kg)||(+a.kg===+b.kg&&+a.reps>+b.reps);
+    return (+a.kg>+b.kg)||(+a.kg===+b.kg&&+a.reps>+b.reps);
+  };
+  const bestOf=(ls,timed,assisted)=>ls.reduce((b,l)=>better(l,b,timed,assisted)?l:b,null);
+  const varIds=[...new Set(weekLogs.map(l=>l.varId))];
+  const progress=varIds.map(varId=>{
+    const timed=isTimedVar(varId,exercises), assisted=isAssisted(varId);
+    const now=bestOf(weekLogs.filter(l=>l.varId===varId),timed,assisted);
+    const before=myLogs.filter(l=>l.varId===varId&&dateOf[l.sessionId]<startStr);
+    let prev=null;
+    if(before.length){
+      const lastDate=before.reduce((m,l)=>dateOf[l.sessionId]>m?dateOf[l.sessionId]:m,"");
+      prev=bestOf(before.filter(l=>dateOf[l.sessionId]===lastDate),timed,assisted);
+    }
+    let status="new";
+    if(prev){
+      if(better(now,prev,timed,assisted)) status="up";
+      else if(better(prev,now,timed,assisted)) status="down";
+      else status="same";
+    }
+    return {varId,name:getVar(varId,exercises)?.name||varId,emoji:getVar(varId,exercises)?.exercise?.emoji||"💪",now,prev,status};
+  }).sort((a,b)=>["up","new","same","down"].indexOf(a.status)-["up","new","same","down"].indexOf(b.status));
+  const ST={up:{icon:"⬆️",color:"#4ade80",txt:"Has mejorado"},new:{icon:"✨",color:T.blue,txt:"Nuevo"},same:{icon:"➖",color:T.sub,txt:"Igual"},down:{icon:"⬇️",color:"#ff8a65",txt:"Algo menos"}};
+
+  const fmtD=d=>d.toLocaleDateString("es-ES",{day:"numeric",month:"short"});
+  const title=offset===0?"Esta semana":offset===-1?"La semana pasada":`Semana del ${fmtD(days[0])}`;
+  const DAYS=["L","M","X","J","V","S","D"];
+  const trainedDays=new Set(weekSess.map(x=>x.date));
+  const today=todayStr();
+
+  const askAI=async()=>{
+    setAiLoading(true);setAiError(null);
+    const lines=progress.map(p=>`- ${p.name}: ${fmtSet({...p.now,varId:p.varId},exercises)}${p.prev?` (antes ${fmtSet({...p.prev,varId:p.varId},exercises)})`:" (primera vez)"}`).join("\n");
+    const prompt=`Eres una entrenadora personal cercana y honesta. Escribe en español de España un comentario breve sobre la semana de entrenamiento de ${profile.name}.
+
+OBJETIVO: ${profile.objetivo||"Mejorar forma física"}
+ESTA SEMANA: ${weekSess.length} entrenos, ${weekLogs.length} series, volumen ${vol(weekLogs)} kg.
+SEMANA ANTERIOR: ${prevSess.length} entrenos, ${prevLogs.length} series, volumen ${vol(prevLogs)} kg.
+MEJOR SERIE DE CADA EJERCICIO (comparada con la vez anterior):
+${lines||"Sin ejercicios registrados"}
+
+Sé concreta y usa los datos. No inventes nada que no esté aquí. Responde SOLO con este JSON:
+{"valoracion":"2-3 frases valorando la semana","consejos":["consejo concreto 1 para la semana que viene","consejo concreto 2"]}`;
+    try{
+      const res=await fetch("/.netlify/functions/claude",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({max_tokens:500,messages:[{role:"user",content:prompt}]})});
+      const data=await res.json();
+      const text=(data.content||[]).map(c=>c.text||"").join("").replace(/```json|```/g,"").trim();
+      const parsed=JSON.parse(text.slice(text.indexOf("{"),text.lastIndexOf("}")+1));
+      setAi(parsed);
+      try{localStorage.setItem(aiKey,JSON.stringify(parsed));}catch(e){}
+    }catch(e){setAiError("No se ha podido generar el comentario. Inténtalo de nuevo.");}
+    setAiLoading(false);
+  };
+
+  const arrowBtn=(dis)=>({width:38,height:38,borderRadius:10,border:`1px solid ${T.border}`,background:T.card,color:dis?T.muted:T.text,fontSize:18,cursor:dis?"default":"pointer",flexShrink:0});
+  const sub={fontSize:11,color:T.sub,fontWeight:600,letterSpacing:.5,marginBottom:12};
+
+  return(
+    <div>
+      {/* Selector de semana */}
+      <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:14}}>
+        <button onClick={()=>setOffset(offset-1)} className="tap" style={arrowBtn(false)}>‹</button>
+        <div style={{flex:1,textAlign:"center"}}>
+          <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:17,fontWeight:800}}>{title}</div>
+          <div style={{fontSize:12,color:T.sub,marginTop:2}}>{fmtD(days[0])} – {fmtD(days[6])}</div>
+        </div>
+        <button onClick={()=>offset<0&&setOffset(offset+1)} disabled={offset>=0} className="tap" style={arrowBtn(offset>=0)}>›</button>
+      </div>
+
+      {/* Días */}
+      <Card T={T} style={{marginBottom:12,padding:"12px 10px"}}>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:4}}>
+          {days.map((d,i)=>{const ds=ymdLocal(d);const on=trainedDays.has(ds);const isToday=ds===today;return(
+            <div key={ds} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:6}}>
+              <div style={{fontSize:11,color:isToday?T.accent:T.sub,fontWeight:700}}>{DAYS[i]}</div>
+              <div style={{width:30,height:30,borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",fontSize:12,fontWeight:700,
+                background:on?T.accent:"transparent",color:on?"#000":T.muted,border:`1px solid ${on?T.accent:isToday?T.accent+"88":T.border}`}}>{d.getDate()}</div>
+            </div>
+          );})}
+        </div>
+      </Card>
+
+      {/* Números */}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8,marginBottom:12}}>
+        {stats.map(st=>{const diff=st.val-st.prev;return(
+          <Card key={st.label} T={T} style={{padding:"12px 8px",textAlign:"center",minWidth:0}}>
+            <div style={{fontSize:11,color:T.sub,fontWeight:600}}>{st.label}</div>
+            <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:22,fontWeight:800,marginTop:4,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{st.val.toLocaleString("es-ES")}<span style={{fontSize:12,color:T.sub}}>{st.unit}</span></div>
+            <div style={{fontSize:11,fontWeight:700,marginTop:2,color:diff>0?"#4ade80":diff<0?"#ff8a65":T.muted}}>
+              {diff===0?"= que la anterior":`${diff>0?"+":"−"}${Math.abs(diff).toLocaleString("es-ES")} vs anterior`}
+            </div>
+          </Card>
+        );})}
+      </div>
+
+      {weekSess.length===0?(
+        <Card T={T} style={{textAlign:"center",padding:"28px 16px",marginBottom:12}}>
+          <div style={{fontSize:36,marginBottom:8}}>🗓️</div>
+          <div style={{color:T.sub,fontSize:14}}>{offset===0?"Todavía no has entrenado esta semana":"No hubo entrenos esta semana"}</div>
+        </Card>
+      ):(<>
+        {/* Entrenos */}
+        <Card T={T} style={{marginBottom:12}}>
+          <div style={sub}>ENTRENOS</div>
+          {weekSess.map(x=>{const r=x.routineId==="free"||x.routineId==null?null:getRoutine(x.routineId,routines);const n=weekLogs.filter(l=>l.sessionId===x.id).length;
+            const d=new Date(x.date+"T12:00:00");return(
+            <div key={x.id} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 0",borderTop:`1px solid ${T.border}`}}>
+              <div style={{width:42,flexShrink:0,fontSize:12,color:T.sub,fontWeight:700,textTransform:"capitalize"}}>{d.toLocaleDateString("es-ES",{weekday:"short"})} {d.getDate()}</div>
+              <div style={{flex:1,minWidth:0,fontSize:14,fontWeight:600,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{r?`${r.emoji} ${r.name}`:"🎲 Rutina libre"}</div>
+              <div style={{fontSize:12,color:T.sub,flexShrink:0}}>{n} series</div>
+            </div>
+          );})}
+        </Card>
+
+        {/* Progreso */}
+        <Card T={T} style={{marginBottom:12}}>
+          <div style={sub}>PROGRESO DE PESOS</div>
+          {progress.map(pg=>{const st=ST[pg.status];return(
+            <div key={pg.varId} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 0",borderTop:`1px solid ${T.border}`}}>
+              <div style={{fontSize:16,width:22,textAlign:"center",flexShrink:0}}>{st.icon}</div>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{fontSize:14,fontWeight:600,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{pg.name}</div>
+                <div style={{fontSize:12,color:T.sub,marginTop:2}}>
+                  {pg.prev?<>{fmtSet({...pg.prev,varId:pg.varId},exercises)} → <span style={{color:st.color,fontWeight:700}}>{fmtSet({...pg.now,varId:pg.varId},exercises)}</span></>
+                    :<span style={{color:st.color,fontWeight:700}}>{fmtSet({...pg.now,varId:pg.varId},exercises)}</span>}
+                </div>
+              </div>
+              <div style={{fontSize:11,color:st.color,fontWeight:700,flexShrink:0}}>{st.txt}</div>
+            </div>
+          );})}
+        </Card>
+
+        {/* IA */}
+        <Card T={T} style={{marginBottom:12,border:`1px solid ${T.accent}33`}}>
+          <div style={sub}>✨ COMENTARIO DE LA IA</div>
+          {ai?(<>
+            <div style={{fontSize:14,lineHeight:1.6,marginBottom:10}}>{ai.valoracion}</div>
+            {(ai.consejos||[]).map((c,i)=>(
+              <div key={i} style={{display:"flex",gap:8,fontSize:14,lineHeight:1.5,marginBottom:6}}><span style={{color:T.accent}}>→</span><span>{c}</span></div>
+            ))}
+            <button onClick={askAI} disabled={aiLoading} className="tap" style={{marginTop:6,background:"none",border:"none",color:T.sub,fontSize:12,cursor:"pointer",padding:0}}>{aiLoading?"Generando…":"↻ Volver a generar"}</button>
+          </>):(<>
+            <div style={{fontSize:13,color:T.sub,marginBottom:12}}>Una valoración corta de la semana y dos consejos para la siguiente.</div>
+            <Btn T={T} onClick={askAI} full>{aiLoading?"Generando…":"Generar comentario"}</Btn>
+          </>)}
+          {aiError&&<div style={{fontSize:12,color:"#ff8a65",marginTop:8}}>{aiError}</div>}
         </Card>
       </>)}
     </div>
@@ -2297,7 +2496,7 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
           <Card T={T}>
             <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:12}}>SERIE {sets.length+1} DE {targetSets}</div>
             {timed&&<HoldTimer key={step+"-"+sets.length+"-"+effectiveVarId} T={T} initial={targetSecs||Number(lastReps)||60} onDone={sec=>setReps(String(sec))}/>}
-            <div style={{display:"grid",gridTemplateColumns:"96px 96px",gap:10,marginBottom:12}}>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
               <Input small T={T} label={timed?"Kilos (opc.)":"Kilos"} value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
               <Input small T={T} label={timed?"Segundos":"Reps"} value={reps} onChange={setReps} type="number" placeholder={lastReps?String(lastReps):"0"}/>
             </div>
@@ -2331,8 +2530,8 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
 }
 
 /* ─── PROGRESS ───────────────────────────────── */
-function ProgressScreen({profile,logs,setLogs,exercises,sessions,T}){
-  const[view,setView]=useState("ejercicios");
+function ProgressScreen({profile,logs,setLogs,exercises,sessions,routines,T}){
+  const[view,setView]=useState("semana");
   const[editingLog,setEditingLog]=useState(null);
   const[editLogKg,setEditLogKg]=useState("");
   const[editLogReps,setEditLogReps]=useState("");
@@ -2383,10 +2582,12 @@ function ProgressScreen({profile,logs,setLogs,exercises,sessions,T}){
 
       {/* View tabs */}
       <div style={{display:"flex",gap:8,marginBottom:20,overflowX:"auto",paddingBottom:4}}>
-        {[["ejercicios","Por ejercicio"],["musculos","Por músculo"],["resumen","Resumen"],["sesiones","Sesiones"]].map(([v,l])=>(
+        {[["semana","Semana"],["ejercicios","Por ejercicio"],["musculos","Por músculo"],["resumen","Total"],["sesiones","Sesiones"]].map(([v,l])=>(
           <Chip key={v} T={T} color={T.accent} active={view===v} onClick={()=>setView(v)}>{l}</Chip>
         ))}
       </div>
+
+      {view==="semana"&&<WeeklySummary profile={profile} logs={logs} sessions={sessions} routines={routines} exercises={exercises} T={T}/>}
 
       {/* ── RESUMEN ── */}
       {view==="resumen"&&(
@@ -2644,8 +2845,8 @@ function SettingsScreen({profile,profiles,setProfiles,onSwitchProfile,T}){
         <div style={{fontSize:11,color:T.sub,fontWeight:600,letterSpacing:.6,marginBottom:14}}>MI PERFIL</div>
         <Input T={T} label="Nombre" value={name} onChange={setName} style={{marginBottom:14}}/>
         <div style={{fontSize:11,color:T.sub,fontWeight:600,marginBottom:8}}>EMOJI</div>
-        <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:14}}>
-          {EMOJIS.map(e=><button key={e} onClick={()=>setEmoji(e)} className="tap" style={{width:44,height:44,fontSize:22,borderRadius:12,cursor:"pointer",background:emoji===e?T.accent+"22":T.surface,border:`1px solid ${emoji===e?T.accent:T.border}`}}>{e}</button>)}
+        <div style={{display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:8,marginBottom:14}}>
+          {EMOJIS.map(e=><button key={e} onClick={()=>setEmoji(e)} className="tap" style={{width:"100%",height:44,fontSize:22,borderRadius:12,cursor:"pointer",background:emoji===e?T.accent+"22":T.surface,border:`1px solid ${emoji===e?T.accent:T.border}`}}>{e}</button>)}
         </div>
         <div style={{fontSize:11,color:T.sub,fontWeight:600,marginBottom:10}}>COLOR DE ACENTO</div>
         <div style={{display:"flex",gap:12,flexWrap:"wrap",marginBottom:14}}>
@@ -2693,10 +2894,10 @@ function SettingsScreen({profile,profiles,setProfiles,onSwitchProfile,T}){
         </div>
       </Card>
 
-      <Btn T={T} onClick={save} full style={{marginBottom:12,background:saved?"#4ade80":undefined,color:saved?"#000":undefined}}>
+      <Btn T={T} onClick={save} full style={saved?{marginBottom:12,background:"#4ade80",color:"#000"}:{marginBottom:12}}>
         {saved?"✓ Guardado":"Guardar cambios"}
       </Btn>
-      <Btn T={T} onClick={onSwitchProfile} variant="ghost" full>↩ Cambiar perfil</Btn>
+      {onSwitchProfile&&<Btn T={T} onClick={onSwitchProfile} variant="ghost" full>↩ Cambiar perfil</Btn>}
     </div>
   );
 }
@@ -3214,6 +3415,11 @@ export default function App(){
     }
   };
 
+  const visibleProfiles=profiles.filter(p=>!p.hidden);
+  // Si solo queda un perfil visible, se entra directamente en él
+  useEffect(()=>{
+    if(!profile&&visibleProfiles.length===1) setProfile(visibleProfiles[0]);
+  },[profiles]);
   const liveProfile=profile?profiles.find(p=>p.id===profile.id)||profile:null;
   const accentColor=liveProfile?(ACCENT_OPTIONS[liveProfile.accentIdx]?.val||"#c8f060"):"#c8f060";
   const T=makeTheme(accentColor);
@@ -3256,7 +3462,7 @@ export default function App(){
     );
   }
 
-  if(!profile)return(<><style>{GS(T)}</style><ProfileScreen profiles={profiles} onSelect={p=>{setProfile(p);setTab("home");}} T={T}/></>);
+  if(!profile)return(<><style>{GS(T)}</style><ProfileScreen profiles={visibleProfiles} onSelect={p=>{setProfile(p);setTab("home");}} T={T}/></>);
   return(
     <>
       <style>{GS(T)}</style>
@@ -3282,11 +3488,11 @@ export default function App(){
           )}
           {tab==="home"&&<HomeScreen profile={liveProfile} sessions={sessions} logs={logs} routines={routines} exercises={exercises} onStartWorkout={startWorkout} onGoTo={setTab} T={T}/>}
           {tab==="library"&&<LibraryScreen exercises={exercises} setExercises={setExercises} T={T}/>}
-          {tab==="routines"&&<RoutinesScreen profile={liveProfile} profiles={profiles} routines={routines} setRoutines={setRoutines} exercises={exercises} setExercises={setExercises} onStartWorkout={startWorkout} T={T}/>}
-          {tab==="calendar"&&<CalendarScreen profile={liveProfile} profiles={profiles} sessions={sessions} setSessions={setSessions} routines={routines} exercises={exercises} T={T}/>}
-          {tab==="progress"&&<ProgressScreen profile={liveProfile} logs={logs} setLogs={setLogs} exercises={exercises} sessions={sessions} T={T}/>}
+          {tab==="routines"&&<RoutinesScreen profile={liveProfile} profiles={visibleProfiles} routines={routines} setRoutines={setRoutines} exercises={exercises} setExercises={setExercises} onStartWorkout={startWorkout} T={T}/>}
+          {tab==="calendar"&&<CalendarScreen profile={liveProfile} profiles={visibleProfiles} sessions={sessions} setSessions={setSessions} routines={routines} exercises={exercises} T={T}/>}
+          {tab==="progress"&&<ProgressScreen profile={liveProfile} logs={logs} setLogs={setLogs} exercises={exercises} sessions={sessions} routines={routines} T={T}/>}
           {tab==="ia"&&<AIScreen profile={liveProfile} exercises={exercises} routines={routines} setRoutines={setRoutines} logs={logs} T={T}/>}
-          {tab==="settings"&&<SettingsScreen profile={liveProfile} profiles={profiles} setProfiles={setProfiles} onSwitchProfile={()=>setProfile(null)} T={T}/>}
+          {tab==="settings"&&<SettingsScreen profile={liveProfile} profiles={profiles} setProfiles={setProfiles} onSwitchProfile={visibleProfiles.length>1?()=>setProfile(null):null} T={T}/>}
         </>
       )}
       {(!activeWorkout||workoutPaused)&&<NavBar tab={tab} setTab={setTab} T={T}/>}
