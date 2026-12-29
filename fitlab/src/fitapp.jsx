@@ -94,9 +94,9 @@ const PROFILES_INIT=[
   {id:4,name:"Lucía",emoji:"🌙",accentIdx:3,objetivo:"Definir y tonificar",altura:170,pesoInicio:74},
 ];
 const OBJETIVOS=["Definir y tonificar","Hipertrofia","Fuerza","Resistencia","Pérdida de grasa","Salud","Mantenimiento"];
-const MUSCLE_EMOJI={"Glúteo":"🍑","Pierna":"🦵","Pecho":"🎯","Espalda":"🏋️","Hombro":"⬆️","Brazo":"💪","Abdomen":"🔥","Cardio":"🏃","Fullbody":"🔄"};
+const MUSCLE_EMOJI={"Glúteo":"🍑","Pierna":"🦵","Pecho":"🎯","Espalda":"🏋️","Hombro":"⬆️","Brazo":"💪","Abdomen":"🔥","Cardio":"🏃","Fullbody":"🔄","Movilidad":"🧘"};
 const OBJETIVO_ICONS={"Definir y tonificar":"✨","Hipertrofia":"💪","Fuerza":"🏋️","Resistencia":"🏃","Pérdida de grasa":"🔥","Salud":"💚","Mantenimiento":"⚖️"};
-const MUSCLE_GROUPS=["Glúteo","Pierna","Pecho","Espalda","Hombro","Brazo","Abdomen","Cardio","Fullbody"];
+const MUSCLE_GROUPS=["Glúteo","Pierna","Pecho","Espalda","Hombro","Brazo","Abdomen","Cardio","Movilidad","Fullbody"];
 const EXERCISES_INIT=[
   {id:"E001",name:"Prensa de piernas",primary:"Pierna",secondary:"Cuádriceps",emoji:"🦵",photo:"https://images.unsplash.com/photo-1534438327276-14e5300c3a48?w=600&q=80",variations:[
     {id:"V001",name:"Press pierna inclinada",material:"Máquina",photo:"",notes:""},
@@ -2131,7 +2131,16 @@ const CYCLE_PHASES={
   lutea:{name:"Lútea",emoji:"🌙",color:"#a78bfa",tip:"Puede costar más y notarse cansancio o hinchazón. Mantén las cargas, descansa algo más entre series e hidrátate."},
   retraso:{name:"Regla retrasada",emoji:"⏳",color:"#94a3b8",tip:"Va más tarde que tu media. Cuando te baje, apúntalo y se recalcula todo."},
 };
+const CYCLE_GOOD=["Con energía","Motivada","Fuerte","De buen humor","Ligera"];
 const CYCLE_SYMPTOMS=["Dolor","Hinchazón","Cansancio","Dolor de cabeza","Pecho sensible","Ánimo bajo"];
+const GOOD_COLOR="#4ade80";
+// Chips de sensaciones: primero las buenas (verde), luego los síntomas
+const FeelingChips=({selected,onToggle,color,T})=>(
+  <div style={{display:"flex",flexDirection:"column",gap:6}}>
+    <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>{CYCLE_GOOD.map(s=><Chip key={s} T={T} color={GOOD_COLOR} active={selected.includes(s)} onClick={()=>onToggle(s)}>{s}</Chip>)}</div>
+    <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>{CYCLE_SYMPTOMS.map(s=><Chip key={s} T={T} color={color} active={selected.includes(s)} onClick={()=>onToggle(s)}>{s}</Chip>)}</div>
+  </div>
+);
 const ENERGY_LABELS=["","Muy baja","Baja","Normal","Buena","Muy alta"];
 
 // Duración media del ciclo: media de los últimos ciclos apuntados (21-40 días); si no hay, la que pusiste
@@ -2429,9 +2438,7 @@ function CycleHomeCard({cycle,openCycle,T}){
         </div>
       )}
       <div style={{fontSize:11,color:T.sub,fontWeight:600,marginBottom:8}}>¿CÓMO ESTÁS HOY?</div>
-      <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
-        {CYCLE_SYMPTOMS.map(s=><Chip key={s} T={T} color={info?.meta.color||T.accent} active={(todayDaily.sintomas||[]).includes(s)} onClick={()=>toggleSym(s)}>{s}</Chip>)}
-      </div>
+      <FeelingChips selected={todayDaily.sintomas||[]} onToggle={toggleSym} color={info?.meta.color||T.accent} T={T}/>
     </Card>
   );
 }
@@ -2453,6 +2460,7 @@ function CycleWorkoutCard({cycle,openCycle,T}){
       <button onClick={()=>setHidden(true)} className="tap" style={{position:"absolute",top:10,right:12,background:"none",border:"none",color:T.muted,fontSize:15,cursor:"pointer"}}>✕</button>
       <div style={{fontSize:13,fontWeight:700,color:info.meta.color,marginBottom:4}}>{info.meta.emoji} Fase {info.meta.name.toLowerCase()} · día {info.day}</div>
       <div style={{fontSize:13,color:T.text,lineHeight:1.5,marginBottom:4,paddingRight:18}}>{info.meta.tip}</div>
+      {(d.energia>=4||(d.sintomas||[]).some(x=>["Con energía","Fuerte"].includes(x)))&&!lowEnergy&&<div style={{fontSize:13,color:GOOD_COLOR,lineHeight:1.5,marginBottom:4}}>Hoy te sientes con fuerza: buen día para intentar subir un poco el peso.</div>}
       {lowEnergy&&<div style={{fontSize:13,color:"#ffb199",lineHeight:1.5,marginBottom:4}}>Hoy tienes la energía baja: prioriza la técnica y no pasa nada por quitar una serie.</div>}
       <div style={{fontSize:11,color:T.muted,marginBottom:12}}>Orientativo: manda cómo te sientes tú.</div>
       <div style={{fontSize:11,color:T.sub,fontWeight:600,marginBottom:8}}>ENERGÍA HOY {d.energia?`· ${ENERGY_LABELS[d.energia]}`:""}</div>
@@ -2462,9 +2470,7 @@ function CycleWorkoutCard({cycle,openCycle,T}){
             border:`1px solid ${d.energia===n?info.meta.color:T.border}`,background:d.energia===n?info.meta.color+"33":T.surface,color:d.energia===n?info.meta.color:T.sub}}>{n}</button>
         ))}
       </div>
-      <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
-        {CYCLE_SYMPTOMS.map(s=><Chip key={s} T={T} color={info.meta.color} active={(d.sintomas||[]).includes(s)} onClick={()=>toggleSym(s)}>{s}</Chip>)}
-      </div>
+      <FeelingChips selected={d.sintomas||[]} onToggle={toggleSym} color={info.meta.color} T={T}/>
     </Card>
   );
 }
@@ -2518,14 +2524,16 @@ function cycleWeekSummary(cycle,days){
   const en=daily.map(x=>x.energia).filter(Boolean);
   const energy=en.length?Math.round(en.reduce((a,b)=>a+b,0)/en.length*10)/10:null;
   const symCount={};daily.forEach(x=>(x.sintomas||[]).forEach(s=>{symCount[s]=(symCount[s]||0)+1;}));
-  const symptoms=Object.entries(symCount).sort((a,b)=>b[1]-a[1]);
+  const all=Object.entries(symCount).sort((a,b)=>b[1]-a[1]);
+  const good=all.filter(([s])=>CYCLE_GOOD.includes(s));
+  const symptoms=all.filter(([s])=>!CYCLE_GOOD.includes(s));
   if(!segs.length&&!daily.length) return null;
-  return {segs,energy,symptoms};
+  return {segs,energy,symptoms,good};
 }
 const cycleWeekText=cw=>{
   if(!cw) return "";
   const ph=cw.segs.map(s=>`fase ${s.meta.name.toLowerCase()} (${fmtDM(s.from)}${s.from!==s.to?"–"+fmtDM(s.to):""})`).join(", ");
-  return `CICLO: ${ph||"sin datos de fase"}.${cw.energy?` Energía media al entrenar: ${cw.energy}/5.`:""}${cw.symptoms.length?` Síntomas: ${cw.symptoms.map(([s,n])=>`${s} (${n} días)`).join(", ")}.`:""}`;
+  return `CICLO: ${ph||"sin datos de fase"}.${cw.energy?` Energía media al entrenar: ${cw.energy}/5.`:""}${cw.good.length?` Se ha sentido: ${cw.good.map(([s,n])=>`${s} (${n} días)`).join(", ")}.`:""}${cw.symptoms.length?` Síntomas: ${cw.symptoms.map(([s,n])=>`${s} (${n} días)`).join(", ")}.`:""}`;
 };
 
 /* ─── MEJORAS DE RUTINA CON IA ─────────────────────────────────────────────────
@@ -2887,6 +2895,7 @@ Sé concreta y usa los datos. No inventes nada que no esté aquí. Si hay datos 
               </div>
             ))}
             {cw.energy&&<div style={{fontSize:13,color:T.sub,marginTop:6}}>Energía media al entrenar: <b style={{color:T.text}}>{cw.energy}/5</b></div>}
+            {cw.good.length>0&&<div style={{fontSize:13,color:T.sub,marginTop:4}}>Te has sentido: <span style={{color:GOOD_COLOR}}>{cw.good.map(([s,n])=>`${s} (${n})`).join(", ")}</span></div>}
             {cw.symptoms.length>0&&<div style={{fontSize:13,color:T.sub,marginTop:4}}>Síntomas: {cw.symptoms.map(([s,n])=>`${s} (${n})`).join(", ")}</div>}
           </Card>
         )}
