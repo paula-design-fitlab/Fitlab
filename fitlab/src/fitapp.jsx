@@ -52,7 +52,7 @@ const routineFromDB = (ruts, rexs) => ruts.map(r => ({
   archived: r.archivada||false, current: !!r.actual,
   exercises: rexs.filter(re=>re.rutina_id===r.id)
     .sort((a,b)=>a.orden-b.orden)
-    .map(re=>({varId:re.variacion_id, sets:re.series, reps:re.reps, rir:re.rir}))
+    .map(re=>({varId:re.variacion_id, sets:re.series, reps:re.reps, rir:re.rir, grip:re.agarre||"", uni:!!re.unilateral}))
 }));
 
 const sessionFromDB = s => ({
@@ -65,7 +65,8 @@ const sessionFromDB = s => ({
 const logFromDB = l => ({
   id: l.id, userId: l.usuario_id, sessionId: l.sesion_id,
   varId: l.variacion_id, set: l.serie, kg: l.peso_kg,
-  reps: l.repeticiones, feel: l.sensacion||"Bien"
+  reps: l.repeticiones, feel: l.sensacion||"Bien",
+  grip: l.agarre||"", uni: !!l.unilateral
 });
 
 
@@ -1014,7 +1015,7 @@ function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExer
         const e=editRExercises[i];
         await sb.post("rutina_ejercicios",{
           rutina_id:selected.id, variacion_id:e.varId,
-          orden:i, series:e.sets, reps:String(e.reps), rir:e.rir
+          orden:i, series:e.sets, reps:String(e.reps), rir:e.rir, agarre:e.grip||"", unilateral:!!e.uni
         });
       }
     }catch(e){console.error("Error guardando edición rutina:",e);}
@@ -1159,6 +1160,9 @@ function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExer
                         </div>
                       ))}
                     </div>
+                    <div style={{marginTop:10}}>
+                      <AdjustChips group={v?.exercise?.primary} grip={e.grip||""} uni={!!e.uni} onChange={patch=>setEditRExercises(list=>list.map(x=>x.varId===e.varId?{...x,...patch}:x))} T={T}/>
+                    </div>
                   </Card>
                 );
               })}
@@ -1176,7 +1180,7 @@ function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExer
                 {v&&v.photo&&v.photo.length>0?<img src={v.photo} alt="" style={{width:44,height:44,objectFit:"cover",borderRadius:8,flexShrink:0}}/>:<div style={{width:44,height:44,borderRadius:8,background:T.surface,display:"flex",alignItems:"center",justifyContent:"center",fontSize:22,flexShrink:0}}>{v&&v.exercise?v.exercise.emoji:""}</div>}
                 <div style={{flex:1}}>
                   <div style={{fontWeight:600,fontSize:14,lineHeight:1.3,color:T.text}}>{v?v.name:""}</div>
-                  <div style={{color:T.sub,fontSize:12,marginTop:3}}>{e.sets} series · {e.reps} {v?.exercise?.timed?"s":"reps"} · RIR {e.rir}</div>
+                  <div style={{color:T.sub,fontSize:12,marginTop:3}}>{e.sets} series · {e.reps} {v?.exercise?.timed?"s":"reps"} · RIR {e.rir}{adjLabel(e)?` · ${adjLabel(e)}`:""}</div>
                 </div>
               </Card>
             );})}
@@ -1891,6 +1895,29 @@ function CalendarScreen({profile,profiles,sessions,setSessions,routines,exercise
 
 
 /* ─── FREE WORKOUT (Rutina libre) ────────────── */
+/* Agarre y unilateral: un toque durante el entreno */
+const GRIPS=["Abierto","Cerrado","Neutro","Supino","Prono"];
+const GRIP_GROUPS=["Espalda","Pecho","Hombro","Brazo"];
+const adjLabel=l=>[l&&l.grip?`agarre ${l.grip.toLowerCase()}`:"",l&&l.uni?"unilateral":""].filter(Boolean).join(" · ");
+// Última vez: si hay registros con el mismo agarre/unilateral, usa esos
+const lastMatching=(prev,adj)=>{
+  if(!prev.length) return null;
+  const same=prev.filter(l=>(l.grip||"")===(adj.grip||"")&&!!l.uni===!!adj.uni);
+  return same.length?same[same.length-1]:prev[prev.length-1];
+};
+function AdjustChips({group,grip,uni,onChange,T}){
+  const chip=on=>({flexShrink:0,padding:"6px 11px",borderRadius:999,fontSize:12,fontWeight:600,cursor:"pointer",whiteSpace:"nowrap",
+    border:`1px solid ${on?T.accent:T.border}`,background:on?T.accent+"22":"transparent",color:on?T.accent:T.sub});
+  const showGrip=GRIP_GROUPS.includes(group);
+  return(
+    <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center",marginBottom:12}}>
+      <button onClick={()=>onChange({uni:!uni})} className="tap" style={chip(uni)}>{uni?"✓ ":""}Unilateral</button>
+      {showGrip&&<span style={{fontSize:11,color:T.muted,flexShrink:0,marginLeft:4}}>Agarre:</span>}
+      {showGrip&&GRIPS.map(g=><button key={g} onClick={()=>onChange({grip:grip===g?"":g})} className="tap" style={chip(grip===g)}>{g}</button>)}
+    </div>
+  );
+}
+
 function ExitDialog({nSets,onSave,onDiscard,onCancel,T}){
   return(
     <div style={{position:"fixed",inset:0,background:"#000a",zIndex:300,display:"flex",alignItems:"center",justifyContent:"center",padding:20}}>
@@ -1937,7 +1964,8 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
     if(activeIdx===null) return;
     const timedNow=isTimedVar(exList[activeIdx].varId,exercises);
     if((!timedNow&&!kg)||!reps) return;
-    const s={kg:+kg||0,reps:+reps,feel,id:Date.now()};
+    const ad=exList[activeIdx];
+    const s={kg:+kg||0,reps:+reps,feel,id:Date.now(),grip:ad.grip||"",uni:!!ad.uni};
     rest.start();
     const newList=[...exList];
     newList[activeIdx]={...newList[activeIdx],sets:[...newList[activeIdx].sets,s]};
@@ -1946,10 +1974,10 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
     const varId=newList[activeIdx].varId, setN=newList[activeIdx].sets.length;
     const res=await sb.post("registro_series",{
       sesion_id:session.id,usuario_id:profile.id,variacion_id:varId,
-      serie:setN,peso_kg:s.kg,repeticiones:s.reps,sensacion:s.feel
+      serie:setN,peso_kg:s.kg,repeticiones:s.reps,sensacion:s.feel,agarre:s.grip,unilateral:s.uni
     });
     if(!res||!res[0]){ alert("⚠️ No se ha podido guardar esta serie. Revisa la conexión e inténtalo de nuevo."); }
-    setLogsState(prev=>[...prev,{id:res&&res[0]?res[0].id:s.id,userId:profile.id,sessionId:session.id,varId,set:setN,kg:s.kg,reps:s.reps,feel:s.feel}]);
+    setLogsState(prev=>[...prev,{id:res&&res[0]?res[0].id:s.id,userId:profile.id,sessionId:session.id,varId,set:setN,kg:s.kg,reps:s.reps,feel:s.feel,grip:s.grip,uni:s.uni}]);
   };
 
   const totalSets=exList.reduce((a,e)=>a+e.sets.length,0);
@@ -1973,7 +2001,7 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
         const newId=res[0].id;
         for(let i=0;i<r.exercises.length;i++){
           const e=r.exercises[i];
-          await sb.post("rutina_ejercicios",{rutina_id:newId,variacion_id:e.varId,orden:i,series:e.sets,reps:e.reps,rir:e.rir});
+          await sb.post("rutina_ejercicios",{rutina_id:newId,variacion_id:e.varId,orden:i,series:e.sets,reps:e.reps,rir:e.rir,agarre:e.grip||"",unilateral:!!e.uni});
         }
       }
     }catch(e){console.error("Error guardando rutina:",e);}
@@ -2032,7 +2060,8 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
 
   const active=exList[activeIdx];
   const v=active?getVar(active.varId,exercises):null;
-  const lastLog=active?(()=>{const pl=logs.filter(l=>l.userId===profile.id&&l.varId===active.varId&&l.sessionId!==session.id);return pl.length>0?pl[pl.length-1]:null;})():null;
+  const lastLog=active?lastMatching(logs.filter(l=>l.userId===profile.id&&l.varId===active.varId&&l.sessionId!==session.id),active):null;
+  const setAdj=patch=>setExList(list=>list.map((e,i)=>i===activeIdx?{...e,...patch}:e));
   const lastWeight=lastLog?lastLog.kg:null;
   const timed=!!v?.exercise?.timed;
 
@@ -2065,7 +2094,7 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
           <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:18,fontWeight:800}}>{v.name}</div>
           <div style={{color:T.sub,fontSize:13,marginTop:4}}>{v.exercise?.primary}</div>
           {lastLog&&<div style={{marginTop:8,background:T.blue+"15",border:`1px solid ${T.blue}33`,borderRadius:8,padding:"5px 10px",display:"inline-block"}}>
-            <span style={{fontSize:11,color:T.blue,fontWeight:700}}>Última vez: {fmtSet(lastLog,exercises)}</span>
+            <span style={{fontSize:11,color:T.blue,fontWeight:700}}>Última vez: {fmtSet(lastLog,exercises)}{adjLabel(lastLog)?` · ${adjLabel(lastLog)}`:""}</span>
           </div>}
         </Card>
 
@@ -2074,8 +2103,8 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
             <div style={{fontSize:11,color:T.sub,fontWeight:600,marginBottom:8}}>SERIES</div>
             {active.sets.map((s,i)=>(
               <div key={i} style={{display:"flex",justifyContent:"space-between",alignItems:"center",background:T.card,border:`1px solid ${T.border}`,borderRadius:10,padding:"10px 14px",marginBottom:6}}>
-                <span style={{color:T.blue,fontWeight:700,fontSize:13}}>Serie {i+1}</span>
-                <span style={{fontSize:14}}>{fmtSet({...s,varId:active.varId},exercises)}</span>
+                <span style={{color:T.blue,fontWeight:700,fontSize:13,whiteSpace:"nowrap"}}>Serie {i+1}</span>
+                <span style={{fontSize:14,textAlign:"center",flex:1,padding:"0 8px"}}>{fmtSet({...s,varId:active.varId},exercises)}{adjLabel(s)&&<span style={{display:"block",fontSize:11,color:T.sub,marginTop:2}}>{adjLabel(s)}</span>}</span>
                 <Badge color={T.blue} T={T}>{s.feel}</Badge>
               </div>
             ))}
@@ -2083,7 +2112,8 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
         )}
 
         <Card T={T}>
-          <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:12}}>SERIE {active.sets.length+1}</div>
+          <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:10}}>SERIE {active.sets.length+1}</div>
+          <AdjustChips group={v.exercise?.primary} grip={active.grip||""} uni={!!active.uni} onChange={setAdj} T={T}/>
           {timed&&<HoldTimer key={activeIdx+"-"+active.sets.length} T={T} initial={lastLog?Number(lastLog.reps)||60:60} onDone={sec=>setReps(String(sec))}/>}
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
             <Input small T={T} label={timed?"Kilos (opc.)":"Kilos"} value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
@@ -2542,7 +2572,7 @@ async function saveRoutineExercisesDB(routineId,exs){
   await sb.delete("rutina_ejercicios",`rutina_id=eq.${routineId}`);
   for(let i=0;i<exs.length;i++){
     const e=exs[i];
-    await sb.post("rutina_ejercicios",{rutina_id:routineId,variacion_id:e.varId,orden:i,series:e.sets,reps:String(e.reps),rir:e.rir});
+    await sb.post("rutina_ejercicios",{rutina_id:routineId,variacion_id:e.varId,orden:i,series:e.sets,reps:String(e.reps),rir:e.rir,agarre:e.grip||"",unilateral:!!e.uni});
   }
 }
 
@@ -2959,15 +2989,20 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
   const progress=routine?((step+sets.length/targetSets)/routine.exercises.length):0;
 
   // Get last weight for CURRENT exercise (use effectiveVarId so it updates when swapped)
+  // Agarre / unilateral de este ejercicio en este entreno (por defecto, lo fijado en la rutina)
+  const[adjPerEx,setAdjPerEx]=useState({});
+  const adj=adjPerEx[step]||{grip:curEx?.grip||"",uni:!!curEx?.uni};
+  const setAdj=patch=>setAdjPerEx(prev=>({...prev,[step]:{...adj,...patch}}));
   const prevLogs=logs.filter(l=>l.userId===profile.id&&l.varId===effectiveVarId&&l.sessionId!==session.id);
-  const lastWeight=prevLogs.length>0?prevLogs[prevLogs.length-1].kg:null;
-  const lastReps=prevLogs.length>0?prevLogs[prevLogs.length-1].reps:null;
+  const lastRef=lastMatching(prevLogs,adj);
+  const lastWeight=lastRef?lastRef.kg:null;
+  const lastReps=lastRef?lastRef.reps:null;
   const timed=!!curVar?.exercise?.timed;
   const targetSecs=timed?(parseInt(curEx?.reps)||0):0;
 
   const logSet=async()=>{
     if((!timed&&!kg)||!reps)return;
-    const s={id:Date.now(),userId:profile.id,sessionId:session.id,varId:effectiveVarId,set:sets.length+1,kg:+kg||0,reps:+reps,feel};
+    const s={id:Date.now(),userId:profile.id,sessionId:session.id,varId:effectiveVarId,set:sets.length+1,kg:+kg||0,reps:+reps,feel,grip:adj.grip||"",uni:!!adj.uni};
     const isVeryLast=sets.length+1>=targetSets&&step+1>=(routine?.exercises.length||0);
     if(!isVeryLast) rest.start();
     setSets([...sets,s]);
@@ -2977,7 +3012,8 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
     const res=await sb.post("registro_series",{
       sesion_id:s.sessionId, usuario_id:s.userId,
       variacion_id:s.varId, serie:s.set,
-      peso_kg:s.kg, repeticiones:s.reps, sensacion:s.feel
+      peso_kg:s.kg, repeticiones:s.reps, sensacion:s.feel,
+      agarre:s.grip, unilateral:s.uni
     });
     if(res&&res[0]){
       const realId=res[0].id;
@@ -3042,7 +3078,7 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
               <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:18,fontWeight:800,marginTop:4}}>{curVar.name}</div>
               <div style={{color:T.sub,fontSize:13,marginTop:4}}>Objetivo: {targetSets} series · {curEx.reps} {timed?"s":"reps"} · RIR {curEx.rir}</div>
               {lastWeight&&<div style={{marginTop:8,background:T.blue+"15",border:`1px solid ${T.blue}33`,borderRadius:8,padding:"5px 10px",display:"inline-block"}}>
-                <span style={{fontSize:11,color:T.blue,fontWeight:700}}>Última vez: {fmtSet(prevLogs[prevLogs.length-1],exercises)}</span>
+                <span style={{fontSize:11,color:T.blue,fontWeight:700}}>Última vez: {fmtSet(lastRef,exercises)}{adjLabel(lastRef)?` · ${adjLabel(lastRef)}`:""}</span>
               </div>}
             </div>
             <div style={{display:"flex",flexDirection:"column",alignItems:"flex-end",gap:8}}>
@@ -3144,8 +3180,8 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
                 </div>
               ):(
                 <div key={i} style={{display:"flex",justifyContent:"space-between",alignItems:"center",background:T.card,border:`1px solid ${T.border}`,borderRadius:10,padding:"10px 14px",marginBottom:6}}>
-                  <span style={{color:T.blue,fontWeight:700,fontSize:13}}>Serie {i+1}</span>
-                  <span style={{fontSize:14}}>{fmtSet(s,exercises)}</span>
+                  <span style={{color:T.blue,fontWeight:700,fontSize:13,whiteSpace:"nowrap"}}>Serie {i+1}</span>
+                  <span style={{fontSize:14,textAlign:"center",flex:1,padding:"0 8px"}}>{fmtSet(s,exercises)}{adjLabel(s)&&<span style={{display:"block",fontSize:11,color:T.sub,marginTop:2}}>{adjLabel(s)}</span>}</span>
                   <div style={{display:"flex",gap:6,alignItems:"center"}}>
                     <Badge color={T.blue} T={T}>{s.feel}</Badge>
                     <button onClick={()=>{setEditingSet(i);setEditKg(String(s.kg));setEditReps(String(s.reps));}} className="tap"
@@ -3159,7 +3195,8 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
 
         {sets.length<targetSets&&(
           <Card T={T}>
-            <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:12}}>SERIE {sets.length+1} DE {targetSets}</div>
+            <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:10}}>SERIE {sets.length+1} DE {targetSets}</div>
+            <AdjustChips group={curVar.exercise?.primary} grip={adj.grip} uni={adj.uni} onChange={setAdj} T={T}/>
             {timed&&<HoldTimer key={step+"-"+sets.length+"-"+effectiveVarId} T={T} initial={targetSecs||Number(lastReps)||60} onDone={sec=>setReps(String(sec))}/>}
             <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
               <Input small T={T} label={timed?"Kilos (opc.)":"Kilos"} value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
@@ -3988,7 +4025,7 @@ export default function App(){
           const e=added.exercises[i];
           const exRes = await sb.post("rutina_ejercicios",{
             rutina_id:newId, variacion_id:e.varId, orden:i,
-            series:e.sets, reps:String(e.reps), rir:e.rir
+            series:e.sets, reps:String(e.reps), rir:e.rir, agarre:e.grip||"", unilateral:!!e.uni
           });
           console.log("Exercise save response:", exRes);
         }
@@ -4072,7 +4109,8 @@ export default function App(){
         const res = await sb.post("registro_series",{
           sesion_id:added.sessionId, usuario_id:added.userId,
           variacion_id:added.varId, serie:added.set,
-          peso_kg:added.kg, repeticiones:added.reps, sensacion:added.feel
+          peso_kg:added.kg, repeticiones:added.reps, sensacion:added.feel,
+          agarre:added.grip||"", unilateral:!!added.uni
         });
         console.log("Log saved:", res);
       } catch(e) {
