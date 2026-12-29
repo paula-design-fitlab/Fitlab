@@ -2113,7 +2113,7 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
 
         <Card T={T}>
           <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:10}}>SERIE {active.sets.length+1}</div>
-          <AdjustChips group={v.exercise?.primary} grip={active.grip||""} uni={!!active.uni} onChange={setAdj} T={T}/>
+          {!timed&&<AdjustChips group={v.exercise?.primary} grip={active.grip||""} uni={!!active.uni} onChange={setAdj} T={T}/>}
           {timed&&<HoldTimer key={activeIdx+"-"+active.sets.length} T={T} initial={lastLog?Number(lastLog.reps)||60:60} onDone={sec=>setReps(String(sec))}/>}
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
             <Input small T={T} label={timed?"Kilos (opc.)":"Kilos"} value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
@@ -3041,7 +3041,7 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
       <RestBar timer={rest} T={T}/>
       <div style={{padding:"20px 0 16px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
         <div><div style={{fontSize:11,color:T.sub,fontWeight:600}}>ENTRENANDO</div><div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:22,fontWeight:800}}>{routine?.name}</div></div>
-        <div style={{display:"flex",gap:8}}>
+        <div style={{display:"flex",gap:8,flexShrink:0,whiteSpace:"nowrap"}}>
           {onPause&&<Btn T={T} onClick={onPause} variant="ghost" style={{fontSize:13,padding:"9px 14px"}}>⏸ Pausar</Btn>}
           <Btn T={T} onClick={()=>setShowExit(true)} variant="ghost" style={{fontSize:13,padding:"9px 14px"}}>Salir</Btn>
         </div>
@@ -3076,7 +3076,7 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
             <div style={{flex:1}}>
               <div style={{fontSize:11,color:T.sub,fontWeight:600}}>EJERCICIO {step+1} / {routine.exercises.length}</div>
               <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:18,fontWeight:800,marginTop:4}}>{curVar.name}</div>
-              <div style={{color:T.sub,fontSize:13,marginTop:4}}>Objetivo: {targetSets} series · {curEx.reps} {timed?"s":"reps"} · RIR {curEx.rir}</div>
+              <div style={{color:T.sub,fontSize:13,marginTop:4}}>Objetivo: {timed&&+curEx.reps>=120?`${Math.round(+curEx.reps/60)} min`:<>{targetSets} series · {curEx.reps} {timed?"s":"reps"} · RIR {curEx.rir}</>}</div>
               {lastWeight&&<div style={{marginTop:8,background:T.blue+"15",border:`1px solid ${T.blue}33`,borderRadius:8,padding:"5px 10px",display:"inline-block"}}>
                 <span style={{fontSize:11,color:T.blue,fontWeight:700}}>Última vez: {fmtSet(lastRef,exercises)}{adjLabel(lastRef)?` · ${adjLabel(lastRef)}`:""}</span>
               </div>}
@@ -3138,7 +3138,8 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
                 {["Todos",...MUSCLE_GROUPS].map(g=><Chip key={g} T={T} color={T.accent} active={swapFilter===g} onClick={()=>setSwapFilter(g)}>{g}</Chip>)}
               </div>
               <div style={{display:"flex",flexDirection:"column",gap:6,maxHeight:280,overflowY:"auto"}}>
-                {allVars.filter(v=>swapFilter==="Todos"||(v.exercise.primary===swapFilter||v.exercise.secondary===swapFilter)).map(v=>(
+                {allVars.filter(v=>swapFilter==="Todos"||(v.exercise.primary===swapFilter||v.exercise.secondary===swapFilter))
+                  .sort((a,b)=>{const fam=getVar(curEx.varId,exercises)?.exercise?.id;return (b.exercise.id===fam?1:0)-(a.exercise.id===fam?1:0);}).map(v=>(
                   <div key={v.id} onClick={()=>{
                     setSwappingEx(false);setSwapFilter("Todos");
                     setSwappedVarId(v.id);
@@ -3154,7 +3155,8 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
                       <div style={{fontSize:13,fontWeight:600,color:T.text}}>{v.name}</div>
                       <div style={{fontSize:11,color:T.sub,marginTop:1}}>{v.exercise.primary} · {v.material}</div>
                     </div>
-                    {v.id===curEx.varId&&<span style={{color:T.accent,fontSize:12}}>Actual</span>}
+                    {v.id===curEx.varId?<span style={{color:T.accent,fontSize:12}}>Actual</span>
+                      :v.exercise.id===getVar(curEx.varId,exercises)?.exercise?.id&&<span style={{color:"#4ade80",fontSize:11,fontWeight:700}}>Alternativa</span>}
                   </div>
                 ))}
               </div>
@@ -3196,7 +3198,7 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
         {sets.length<targetSets&&(
           <Card T={T}>
             <div style={{fontSize:13,color:T.sub,fontWeight:600,marginBottom:10}}>SERIE {sets.length+1} DE {targetSets}</div>
-            <AdjustChips group={curVar.exercise?.primary} grip={adj.grip} uni={adj.uni} onChange={setAdj} T={T}/>
+            {!timed&&<AdjustChips group={curVar.exercise?.primary} grip={adj.grip} uni={adj.uni} onChange={setAdj} T={T}/>}
             {timed&&<HoldTimer key={step+"-"+sets.length+"-"+effectiveVarId} T={T} initial={targetSecs||Number(lastReps)||60} onDone={sec=>setReps(String(sec))}/>}
             <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
               <Input small T={T} label={timed?"Kilos (opc.)":"Kilos"} value={kg} onChange={setKg} type="number" placeholder={lastWeight?String(lastWeight):"0"}/>
