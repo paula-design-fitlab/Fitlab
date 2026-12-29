@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, Fragment } from "react";
 /* ─── SUPABASE CONFIG ────────────────────────────────────────────────────────── */
 const SB_URL = "https://ahevmeblkcetnxqedjal.supabase.co";
 const SB_ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFoZXZtZWJsa2NldG54cWVkamFsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA3MjI2MTEsImV4cCI6MjA5NjI5ODYxMX0.5283LtCqzQ3jKAhDrwUnoZJbPycmWNAt_Js8VHaXqGk";
@@ -49,7 +49,7 @@ const exerciseFromDB = (exs, vars) => exs.map(e => ({
 const routineFromDB = (ruts, rexs) => ruts.map(r => ({
   id: r.id, ownerId: r.owner_id, sharedWith: r.shared_with||[],
   name: r.nombre, emoji: r.emoji||"💪", colorHex: r.color_hex||"#c8f060",
-  archived: r.archivada||false,
+  archived: r.archivada||false, current: !!r.actual,
   exercises: rexs.filter(re=>re.rutina_id===r.id)
     .sort((a,b)=>a.orden-b.orden)
     .map(re=>({varId:re.variacion_id, sets:re.series, reps:re.reps, rir:re.rir}))
@@ -940,6 +940,16 @@ function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExer
 
   // ── Derived data ──
   const myRoutines=routines.filter(r=>r.sharedWith&&r.sharedWith.includes(profile.id)&&!r.archived);
+  const curRoutines=myRoutines.filter(r=>r.current);
+  const oldRoutines=myRoutines.filter(r=>!r.current);
+  const[showOld,setShowOld]=useState(true);
+  const listedRoutines=curRoutines.length===0?myRoutines:(showOld?[...curRoutines,...oldRoutines]:curRoutines);
+  const toggleCurrent=async r=>{
+    const val=!r.current;
+    setRoutines(prev=>prev.map(x=>x.id===r.id?{...x,current:val}:x));
+    const res=await sb.patch("rutinas",`id=eq.${r.id}`,{actual:val});
+    if(!res||!res[0]) alert("⚠️ No se ha podido guardar. Revisa la conexión.");
+  };
   const EMOJIS_R=["💪","🍑","🦵","🏋️","🔥","⚡","🏃","🧘","🥊","🎯","💥","🌟"];
   const COLOR_OPTS=["#c8f060","#ff6eb4","#ff3e3e","#40d9f0","#b06cff","#ffaa30","#ff7055","#4ade80"];
 
@@ -970,7 +980,7 @@ function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExer
   const updateExField=(varId,field,val)=>setNewExercises(newExercises.map(e=>e.varId===varId?{...e,[field]:Math.max(0,+val||0)}:e));
   const saveRoutine=()=>{
     if(!newName.trim()||newExercises.length===0) return;
-    const r={id:Date.now(),ownerId:profile.id,sharedWith:[profile.id],name:newName.trim(),emoji:newEmoji,colorHex:newColor,exercises:newExercises};
+    const r={id:Date.now(),ownerId:profile.id,sharedWith:[profile.id],name:newName.trim(),emoji:newEmoji,colorHex:newColor,exercises:newExercises,current:true};
     setRoutines([...routines,r]);
     setCreating(false);setNewName("");setNewEmoji("💪");setNewColor("#c8f060");setNewExercises([]);
   };
@@ -1350,12 +1360,16 @@ function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExer
         <Btn T={T} onClick={()=>setCreating(true)} style={{fontSize:13,padding:"9px 14px"}}>+ Nueva</Btn>
       </div>
       {myRoutines.length===0&&<div style={{textAlign:"center",color:T.sub,marginTop:60}}><div style={{fontSize:40,marginBottom:12}}>📋</div><div>No tienes rutinas todavía</div></div>}
+      {myRoutines.length>0&&curRoutines.length===0&&<div style={{fontSize:13,color:T.sub,marginBottom:12,lineHeight:1.5}}>Toca la ⭐ de las rutinas que usas ahora: saldrán las primeras y el resto quedará en "Antiguas".</div>}
       <div className="stagger" style={{display:"flex",flexDirection:"column",gap:12}}>
-        {myRoutines.map(r=>{
+        {listedRoutines.map((r,idx)=>{
           const owner=profiles.find(p=>p.id===r.ownerId);
           const ownerColor=ACCENT_OPTIONS[owner?.accentIdx]?.val||T.accent;
-          return(
-            <Card key={r.id} T={T} accent={r.colorHex}>
+          const isOld=curRoutines.length>0&&!r.current;
+          return(<Fragment key={r.id}>
+            {idx===0&&curRoutines.length>0&&<div style={{fontSize:11,color:T.sub,fontWeight:700,letterSpacing:.5}}>⭐ ACTUALES</div>}
+            {idx===curRoutines.length&&isOld&&<div style={{fontSize:11,color:T.sub,fontWeight:700,letterSpacing:.5,marginTop:8}}>ANTIGUAS</div>}
+            <Card T={T} accent={isOld?undefined:r.colorHex} style={isOld?{opacity:.8}:undefined}>
               <div onClick={()=>setSelected(r)} className="tap" style={{display:"flex",alignItems:"center",gap:12,marginBottom:12,cursor:"pointer"}}>
                 <div style={{width:48,height:48,borderRadius:14,background:r.colorHex+"22",display:"flex",alignItems:"center",justifyContent:"center",fontSize:26,flexShrink:0}}>{r.emoji}</div>
                 <div style={{flex:1,minWidth:0}}>
@@ -1365,15 +1379,21 @@ function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExer
                   </div>
                   {owner&&owner.id!==profile.id&&<div style={{display:"flex",alignItems:"center",gap:5,marginTop:4}}><span style={{fontSize:12}}>{owner.emoji}</span><span style={{fontSize:12,color:ownerColor,fontWeight:600}}>de {owner.name}</span></div>}
                 </div>
-                <span style={{color:T.muted,fontSize:20,flexShrink:0}}>›</span>
+                <button onClick={e=>{e.stopPropagation();toggleCurrent(r);}} className="tap" title={r.current?"Quitar de actuales":"Marcar como actual"}
+                  style={{background:"none",border:"none",fontSize:22,cursor:"pointer",padding:"4px",flexShrink:0,filter:r.current?"none":"grayscale(1)",opacity:r.current?1:.35}}>⭐</button>
               </div>
               <button onClick={()=>onStartWorkout&&onStartWorkout({id:Date.now(),userId:profile.id,routineId:r.id,date:new Date().toLocaleDateString("sv-SE"),status:"pending",objetivo:"",hora:""})} className="tap" style={{
                 width:"100%",background:r.colorHex,border:"none",borderRadius:10,padding:"10px",
                 color:"#000",fontSize:14,fontWeight:700,cursor:"pointer"}}>▶ Empezar ahora</button>
             </Card>
-          );
+          </Fragment>);
         })}
       </div>
+      {curRoutines.length>0&&oldRoutines.length>0&&(
+        <button onClick={()=>setShowOld(!showOld)} className="tap" style={{width:"100%",marginTop:14,padding:"12px",borderRadius:14,border:`1px dashed ${T.border}`,background:"transparent",color:T.sub,fontSize:13,fontWeight:600,cursor:"pointer"}}>
+          {showOld?"Ocultar antiguas ▴":`Ver antiguas (${oldRoutines.length}) ▾`}
+        </button>
+      )}
     </div>
   );
 }
@@ -1387,7 +1407,7 @@ function CalendarScreen({profile,profiles,sessions,setSessions,routines,exercise
   const[showAdd,setShowAdd]=useState(false);
   const[newDate,setNewDate]=useState(todayStr());
   const[newRoutine,setNewRoutine]=useState(routines[0]?.id||1);
-  const myRoutines=routines.filter(r=>r.sharedWith&&r.sharedWith.includes(profile.id)&&!r.archived);
+  const myRoutines=routines.filter(r=>r.sharedWith&&r.sharedWith.includes(profile.id)&&!r.archived).sort((a,b)=>(b.current?1:0)-(a.current?1:0));
   const mySessions=sessions.filter(s=>s.userId===profile.id);
   const hasSessions=date=>mySessions.filter(s=>s.date===date);
   const[newObjetivo,setNewObjetivo]=useState("Hipertrofia");
@@ -1942,13 +1962,13 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
   const saveAsRoutine=async()=>{
     if(!saveRoutineName.trim()) { onFinish(); return; }
     const r={
-      id:Date.now(),ownerId:profile.id,sharedWith:[profile.id],
+      id:Date.now(),ownerId:profile.id,sharedWith:[profile.id],current:true,
       name:saveRoutineName.trim(),emoji:saveRoutineEmoji,colorHex:"#c8f060",
       exercises:exList.map(e=>({varId:e.varId,sets:e.sets.length||3,reps:"10",rir:2}))
     };
     setRoutines([...routines,r]);
     try{
-      const res=await sb.post("rutinas",{owner_id:r.ownerId,shared_with:r.sharedWith,nombre:r.name,emoji:r.emoji,color_hex:r.colorHex});
+      const res=await sb.post("rutinas",{owner_id:r.ownerId,shared_with:r.sharedWith,nombre:r.name,emoji:r.emoji,color_hex:r.colorHex,actual:true});
       if(res&&res[0]){
         const newId=res[0].id;
         for(let i=0;i<r.exercises.length;i++){
@@ -3643,7 +3663,7 @@ Responde SOLO con este JSON:
   const saveGeneratedRoutine=()=>{
     if(!result||result.tipo==="consejo") return;
     const r={
-      id:Date.now(), ownerId:profile.id, sharedWith:[profile.id],
+      id:Date.now(), ownerId:profile.id, sharedWith:[profile.id], current:true,
       name:result.nombre, emoji:result.emoji||"💪",
       colorHex:result.colorHex||T.accent,
       exercises:result.ejercicios.map(e=>({varId:e.varId,sets:e.sets,reps:String(e.reps),rir:e.rir}))
@@ -3950,7 +3970,7 @@ export default function App(){
       console.log("Saving new routine:", added.name);
       const res = await sb.post("rutinas",{
         owner_id:added.ownerId, shared_with:added.sharedWith,
-        nombre:added.name, emoji:added.emoji, color_hex:added.colorHex
+        nombre:added.name, emoji:added.emoji, color_hex:added.colorHex, actual:added.current!==false
       });
       console.log("Routine save response:", res);
       if(res && res[0]) {
