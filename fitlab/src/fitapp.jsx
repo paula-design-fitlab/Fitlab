@@ -576,7 +576,7 @@ function ProfileScreen({profiles,onSelect,T}){
 }
 
 /* ─── HOME ───────────────────────────────────── */
-function HomeScreen({profile,sessions,logs,routines,exercises,onStartWorkout,onGoTo,T}){
+function HomeScreen({profile,sessions,logs,routines,exercises,onStartWorkout,onGoTo,cycle,openCycle,T}){
   const today=todayStr();
   const todaySess=sessions.filter(s=>s.userId===profile.id&&s.date===today);
   const doneSess=sessions.filter(s=>s.userId===profile.id&&s.status==="done");
@@ -608,6 +608,7 @@ function HomeScreen({profile,sessions,logs,routines,exercises,onStartWorkout,onG
           <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>{weekMuscles.map(m=><Badge key={m} color={T.accent} T={T}>{m}</Badge>)}</div>
         </div>
       )}
+      {cycle&&<CycleHomeCard cycle={cycle} openCycle={openCycle} T={T}/>}
       <SectionTitle T={T}>HOY</SectionTitle>
       {/* Botón rutina libre siempre visible */}
       <button onClick={()=>onStartWorkout({id:Date.now(),userId:profile.id,routineId:"free",date:today,status:"pending",objetivo:"",hora:""})} className="tap" style={{
@@ -920,7 +921,7 @@ function LibraryScreen({exercises,setExercises,T}){
 }
 
 /* ─── ROUTINES ───────────────────────────────── */
-function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExercises,onStartWorkout,T}){
+function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExercises,onStartWorkout,logs=[],sessions=[],cycle,T}){
   // ── All hooks first (React rules) ──
   const[selected,setSelected]=useState(null);
   const[sharingId,setSharingId]=useState(null);
@@ -1110,6 +1111,14 @@ function RoutinesScreen({profile,profiles,routines,setRoutines,exercises,setExer
           {r.sharedWith.map(pid=>{const p=profiles.find(x=>x.id===pid);if(!p)return null;const color=ACCENT_OPTIONS[p.accentIdx]?.val||T.accent;return(<div key={pid} style={{display:"flex",alignItems:"center",gap:5,background:color+"15",border:`1px solid ${color}33`,borderRadius:999,padding:"3px 10px 3px 6px"}}><span style={{fontSize:14}}>{p.emoji}</span><span style={{fontSize:12,color,fontWeight:600}}>{p.name}</span></div>);})}
         </div>
 
+        {!editingRoutine&&isOwner&&r.exercises.length>0&&(
+          <Card T={T} style={{marginBottom:16,border:`1px solid ${T.accent}33`}}>
+            <div style={{fontSize:11,color:T.sub,fontWeight:600,letterSpacing:.5,marginBottom:10}}>✨ MEJORAR CON IA</div>
+            <AIRoutineProposals key={r.id} routinesToReview={[r]} profile={profile} logs={logs} sessions={sessions} exercises={exercises} cycle={cycle}
+              intro="La IA revisa esta rutina con tu historial y te propone cambios. Tú decides cuáles aplicar."
+              onApply={async(rid,exs)=>{setRoutines(prev=>prev.map(x=>x.id===rid?{...x,exercises:exs}:x));await saveRoutineExercisesDB(rid,exs);}} T={T}/>
+          </Card>
+        )}
         {editingRoutine?(
           <>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
@@ -1878,7 +1887,7 @@ function ExitDialog({nSets,onSave,onDiscard,onCancel,T}){
   );
 }
 
-function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines,setRoutines,onFinish,onDiscard,T}){
+function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines,setRoutines,onFinish,onDiscard,cycle,openCycle,T}){
   const[showExit,setShowExit]=useState(false);
   const rest=useRestTimer();
   const[exList,setExList]=useState([]); // [{varId, sets:[{kg,reps,feel}]}]
@@ -2017,6 +2026,7 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
         <Btn T={T} onClick={()=>setShowExit(true)} variant="ghost" style={{fontSize:13,padding:"9px 14px"}}>Salir</Btn>
       </div>
 
+      <CycleWorkoutCard cycle={cycle} openCycle={openCycle} T={T}/>
       <div style={{display:"flex",gap:8,overflowX:"auto",paddingBottom:12,marginBottom:16}}>
         {exList.map((e,i)=>{const ev=getVar(e.varId,exercises);return(
           <div key={i} onClick={()=>setActiveIdx(i)} className="tap" style={{flexShrink:0,padding:"8px 14px",borderRadius:12,
@@ -2070,8 +2080,605 @@ function FreeWorkoutScreen({session,profile,logs,setLogsState,exercises,routines
   );
 }
 
+/* ─── CICLO MENSTRUAL (cifrado con PIN en el navegador) ───────────────────────
+   Los datos del ciclo se cifran aquí, en el móvil, con una clave que sale del PIN.
+   A Supabase solo llega texto cifrado: sin el PIN es ilegible. Si se olvida el PIN,
+   los datos del ciclo no se pueden recuperar. */
+const _b64=buf=>{const a=new Uint8Array(buf);let s="";for(let i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s);};
+const _unb64=str=>Uint8Array.from(atob(str),c=>c.charCodeAt(0));
+async function cycleDeriveKey(pin,saltB64){
+  const base=await crypto.subtle.importKey("raw",new TextEncoder().encode(pin),"PBKDF2",false,["deriveKey"]);
+  return crypto.subtle.deriveKey({name:"PBKDF2",salt:_unb64(saltB64),iterations:310000,hash:"SHA-256"},base,{name:"AES-GCM",length:256},true,["encrypt","decrypt"]);
+}
+async function cycleEncrypt(key,obj){
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(JSON.stringify(obj)));
+  return {iv:_b64(iv),datos:_b64(ct)};
+}
+async function cycleDecrypt(key,ivB64,datosB64){
+  const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:_unb64(ivB64)},key,_unb64(datosB64));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+const CYCLE_KEY_LS=uid=>`fitlab_ciclo_key_${uid}`;
+
+const daysBetween=(a,b)=>Math.round((new Date(b+"T12:00:00")-new Date(a+"T12:00:00"))/86400000);
+const addDaysStr=(a,n)=>{const d=new Date(a+"T12:00:00");d.setDate(d.getDate()+n);return ymdLocal(d);};
+
+const CYCLE_PHASES={
+  menstrual:{name:"Menstrual",emoji:"🩸",color:"#ff6b8b",tip:"Si tienes dolor o poca energía, está bien bajar un poco el peso o hacer una serie menos. Si te encuentras bien, entrena normal."},
+  folicular:{name:"Folicular",emoji:"🌱",color:"#4ade80",tip:"Suele ser buena fase para subir peso o intentar una repetición más."},
+  ovulatoria:{name:"Ovulatoria",emoji:"☀️",color:"#fbbf24",tip:"Normalmente hay mucha energía. Calienta bien rodillas y tobillos y cuida la técnica en lo pesado."},
+  lutea:{name:"Lútea",emoji:"🌙",color:"#a78bfa",tip:"Puede costar más y notarse cansancio o hinchazón. Mantén las cargas, descansa algo más entre series e hidrátate."},
+  retraso:{name:"Regla retrasada",emoji:"⏳",color:"#94a3b8",tip:"Va más tarde que tu media. Cuando te baje, apúntalo y se recalcula todo."},
+};
+const CYCLE_SYMPTOMS=["Dolor","Hinchazón","Cansancio","Dolor de cabeza","Pecho sensible","Ánimo bajo"];
+const ENERGY_LABELS=["","Muy baja","Baja","Normal","Buena","Muy alta"];
+
+// Duración media del ciclo: media de los últimos ciclos apuntados (21-40 días); si no hay, la que pusiste
+function cycleLength(data){
+  const ps=[...(data.periods||[])].sort();const ints=[];
+  for(let i=1;i<ps.length;i++){const d=daysBetween(ps[i-1],ps[i]);if(d>=21&&d<=40)ints.push(d);}
+  const last=ints.slice(-6);
+  return last.length?Math.round(last.reduce((a,b)=>a+b,0)/last.length):(data.cycleLen||28);
+}
+// Fase en una fecha concreta (orientativa: ovulación ~14 días antes de la siguiente regla)
+function cycleInfo(data,dateStr){
+  if(!data) return null;
+  const ps=(data.periods||[]).filter(p=>p<=dateStr).sort();
+  if(!ps.length) return null;
+  const last=ps[ps.length-1];
+  const L=cycleLength(data), P=data.periodLen||5;
+  const day=daysBetween(last,dateStr)+1;
+  const ov=L-14;
+  let phase;
+  if(day<=P) phase="menstrual";
+  else if(day<ov-1) phase="folicular";
+  else if(day<=ov+1) phase="ovulatoria";
+  else if(day<=L+2) phase="lutea";
+  else phase="retraso";
+  const next=addDaysStr(last,L);
+  return {day,phase,cycleLen:L,next,daysToNext:daysBetween(dateStr,next),last,meta:CYCLE_PHASES[phase]};
+}
+
+function useCycle(uid,dbReady){
+  const[status,setStatus]=useState("loading"); // loading | none | locked | unlocked
+  const[row,setRow]=useState(null);
+  const[data,setData]=useState(null);
+  const keyRef=useRef(null);
+  useEffect(()=>{
+    let alive=true;
+    keyRef.current=null;setData(null);setRow(null);
+    if(!uid||!dbReady){setStatus("loading");return;}
+    (async()=>{
+      const res=await sb.get("ciclo_privado",`usuario_id=eq.${uid}`);
+      if(!alive) return;
+      if(!res||!res[0]){setStatus("none");return;}
+      const r=res[0];setRow(r);
+      try{
+        const saved=localStorage.getItem(CYCLE_KEY_LS(uid));
+        if(saved){
+          const key=await crypto.subtle.importKey("raw",_unb64(saved),{name:"AES-GCM"},true,["encrypt","decrypt"]);
+          const d=await cycleDecrypt(key,r.iv,r.datos);
+          if(!alive) return;
+          keyRef.current=key;setData(d);setStatus("unlocked");return;
+        }
+      }catch(e){try{localStorage.removeItem(CYCLE_KEY_LS(uid));}catch(_){}}
+      if(alive) setStatus("locked");
+    })();
+    return ()=>{alive=false;};
+  },[uid,dbReady]);
+
+  const remember=async(key,yes)=>{
+    try{
+      if(yes){const raw=await crypto.subtle.exportKey("raw",key);localStorage.setItem(CYCLE_KEY_LS(uid),_b64(raw));}
+      else localStorage.removeItem(CYCLE_KEY_LS(uid));
+    }catch(e){}
+  };
+  const setup=async(pin,rememberMe,initial)=>{
+    const salt=_b64(crypto.getRandomValues(new Uint8Array(16)));
+    const key=await cycleDeriveKey(pin,salt);
+    const enc=await cycleEncrypt(key,initial);
+    const res=await sb.post("ciclo_privado",{usuario_id:uid,salt,iv:enc.iv,datos:enc.datos});
+    if(!res||!res[0]) return false;
+    keyRef.current=key;setRow(res[0]);setData(initial);setStatus("unlocked");
+    await remember(key,rememberMe);
+    return true;
+  };
+  const unlock=async(pin,rememberMe)=>{
+    if(!row) return false;
+    try{
+      const key=await cycleDeriveKey(pin,row.salt);
+      const d=await cycleDecrypt(key,row.iv,row.datos);
+      keyRef.current=key;setData(d);setStatus("unlocked");
+      await remember(key,rememberMe);
+      return true;
+    }catch(e){return false;}
+  };
+  const save=async(newData)=>{
+    if(!keyRef.current) return false;
+    setData(newData);
+    const enc=await cycleEncrypt(keyRef.current,newData);
+    const res=await sb.patch("ciclo_privado",`usuario_id=eq.${uid}`,{iv:enc.iv,datos:enc.datos,actualizado:new Date().toISOString()});
+    if(!res||!res[0]){alert("⚠️ No se han podido guardar los datos del ciclo. Revisa la conexión.");return false;}
+    setRow(res[0]);return true;
+  };
+  const changePin=async(newPin)=>{
+    if(!keyRef.current||!data) return false;
+    const salt=_b64(crypto.getRandomValues(new Uint8Array(16)));
+    const key=await cycleDeriveKey(newPin,salt);
+    const enc=await cycleEncrypt(key,data);
+    const res=await sb.patch("ciclo_privado",`usuario_id=eq.${uid}`,{salt,iv:enc.iv,datos:enc.datos,actualizado:new Date().toISOString()});
+    if(!res||!res[0]) return false;
+    const wasRemembered=(()=>{try{return !!localStorage.getItem(CYCLE_KEY_LS(uid));}catch(e){return false;}})();
+    keyRef.current=key;setRow(res[0]);
+    await remember(key,wasRemembered);
+    return true;
+  };
+  const lock=()=>{keyRef.current=null;setData(null);try{localStorage.removeItem(CYCLE_KEY_LS(uid));}catch(e){}if(row)setStatus("locked");};
+  const wipe=async()=>{
+    await sb.delete("ciclo_privado",`usuario_id=eq.${uid}`);
+    keyRef.current=null;setData(null);setRow(null);setStatus("none");
+    try{localStorage.removeItem(CYCLE_KEY_LS(uid));}catch(e){}
+  };
+  // Atajos para apuntar cosas
+  const markPeriod=async(dateStr)=>{
+    const ps=[...new Set([...(data.periods||[]),dateStr])].sort();
+    return save({...data,periods:ps});
+  };
+  const removePeriod=async(dateStr)=>save({...data,periods:(data.periods||[]).filter(p=>p!==dateStr)});
+  const setDaily=async(dateStr,patch)=>{
+    const daily={...(data.daily||{})};
+    daily[dateStr]={...(daily[dateStr]||{}),...patch};
+    return save({...data,daily});
+  };
+  const info=status==="unlocked"?cycleInfo(data,todayStr()):null;
+  return {status,data,info,setup,unlock,save,changePin,lock,wipe,markPeriod,removePeriod,setDaily};
+}
+
+/* Teclado de PIN de 6 cifras */
+function PinPad({title,subtitle,error,busy,onComplete,T}){
+  const[pin,setPin]=useState("");
+  useEffect(()=>{if(error)setPin("");},[error]);
+  const press=d=>{
+    if(busy) return;
+    if(d==="⌫"){setPin(p=>p.slice(0,-1));return;}
+    if(pin.length>=6) return;
+    const np=pin+d;setPin(np);
+    if(np.length===6) setTimeout(()=>onComplete(np),120);
+  };
+  const keys=["1","2","3","4","5","6","7","8","9","","0","⌫"];
+  return(
+    <div style={{textAlign:"center"}}>
+      <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:19,fontWeight:800,marginBottom:6}}>{title}</div>
+      {subtitle&&<div style={{fontSize:13,color:T.sub,marginBottom:16,lineHeight:1.5}}>{subtitle}</div>}
+      <div style={{display:"flex",justifyContent:"center",gap:12,margin:"8px 0 10px"}}>
+        {[0,1,2,3,4,5].map(i=><div key={i} style={{width:14,height:14,borderRadius:"50%",background:i<pin.length?T.accent:"transparent",border:`2px solid ${i<pin.length?T.accent:T.muted}`}}/>)}
+      </div>
+      <div style={{height:18,fontSize:12,color:"#ff8a65",marginBottom:8}}>{busy?<span style={{color:T.sub}}>Comprobando…</span>:error||""}</div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10,maxWidth:260,margin:"0 auto"}}>
+        {keys.map((k,i)=>k===""?<div key={i}/>:(
+          <button key={i} onClick={()=>press(k)} className="tap" style={{height:54,borderRadius:14,border:`1px solid ${T.border}`,background:T.surface,color:T.text,fontSize:22,fontWeight:700,cursor:"pointer"}}>{k}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const CycleSheet=({children,onClose,T})=>(
+  <div style={{position:"fixed",inset:0,background:"#000c",zIndex:400,display:"flex",alignItems:"flex-end",justifyContent:"center"}} onClick={onClose}>
+    <div onClick={e=>e.stopPropagation()} style={{background:T.card,borderTop:`1px solid ${T.border}`,borderRadius:"22px 22px 0 0",padding:"22px 20px calc(24px + env(safe-area-inset-bottom))",width:"100%",maxWidth:480,maxHeight:"92dvh",overflowY:"auto",position:"relative"}}>
+      <button onClick={onClose} className="tap" style={{position:"absolute",top:14,right:14,background:"none",border:"none",color:T.muted,fontSize:18,cursor:"pointer"}}>✕</button>
+      {children}
+    </div>
+  </div>
+);
+
+const RememberToggle=({value,onChange,T})=>(
+  <div onClick={()=>onChange(!value)} className="tap" style={{display:"flex",alignItems:"center",gap:10,justifyContent:"center",marginTop:16,cursor:"pointer",fontSize:13,color:T.sub}}>
+    <div style={{width:20,height:20,borderRadius:6,border:`2px solid ${value?T.accent:T.muted}`,background:value?T.accent:"transparent",color:"#000",fontSize:12,display:"flex",alignItems:"center",justifyContent:"center"}}>{value?"✓":""}</div>
+    Recordar en este móvil (no te lo volverá a pedir aquí)
+  </div>
+);
+
+function CycleSetupSheet({cycle,onClose,T}){
+  const[step,setStep]=useState(0); // 0 intro, 1 pin, 2 confirm, 3 datos
+  const[pin1,setPin1]=useState("");
+  const[err,setErr]=useState("");
+  const[lastPeriod,setLastPeriod]=useState(todayStr());
+  const[cycleLen,setCycleLen]=useState("28");
+  const[periodLen,setPeriodLen]=useState("5");
+  const[rememberMe,setRememberMe]=useState(true);
+  const[busy,setBusy]=useState(false);
+  const finish=async()=>{
+    setBusy(true);
+    const ok=await cycle.setup(pin1,rememberMe,{periods:[lastPeriod],daily:{},cycleLen:Math.max(21,Math.min(40,+cycleLen||28)),periodLen:Math.max(2,Math.min(10,+periodLen||5))});
+    setBusy(false);
+    if(ok) onClose(); else setErr("No se ha podido guardar. Revisa la conexión.");
+  };
+  return(
+    <CycleSheet onClose={onClose} T={T}>
+      {step===0&&(<>
+        <div style={{fontSize:36,textAlign:"center",marginBottom:8}}>🌙</div>
+        <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:20,fontWeight:800,textAlign:"center",marginBottom:10}}>Registro del ciclo</div>
+        <div style={{fontSize:14,color:T.sub,lineHeight:1.6,marginBottom:14}}>
+          La app calculará en qué fase estás y lo tendrá en cuenta al entrenar y en tu resumen semanal.
+          Tus datos del ciclo se guardan <b style={{color:T.text}}>cifrados con un PIN de 6 cifras</b>: sin él nadie puede leerlos, ni siquiera desde la base de datos.
+        </div>
+        <div style={{background:"#ff8a6515",border:"1px solid #ff8a6544",borderRadius:12,padding:"10px 12px",fontSize:13,color:"#ffb199",marginBottom:16,lineHeight:1.5}}>
+          ⚠️ Si olvidas el PIN, los datos del ciclo no se pueden recuperar. Tus entrenos no se ven afectados.
+        </div>
+        <Btn T={T} onClick={()=>setStep(1)} full>Crear mi PIN</Btn>
+      </>)}
+      {step===1&&<PinPad T={T} title="Crea tu PIN" subtitle="6 cifras que recuerdes bien" onComplete={p=>{setPin1(p);setErr("");setStep(2);}}/>}
+      {step===2&&<PinPad T={T} title="Repite el PIN" error={err} onComplete={p=>{if(p===pin1){setErr("");setStep(3);}else{setErr("No coincide. Vuelve a crearlo.");setPin1("");setTimeout(()=>{setErr("");setStep(1);},900);}}}/>}
+      {step===3&&(<>
+        <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:19,fontWeight:800,marginBottom:14}}>Tus datos</div>
+        <div style={{display:"flex",flexDirection:"column",gap:12}}>
+          <Input T={T} label="¿Qué día empezó tu última regla?" value={lastPeriod} onChange={setLastPeriod} type="date"/>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+            <Input T={T} label="Ciclo (días)" value={cycleLen} onChange={setCycleLen} type="number"/>
+            <Input T={T} label="Regla (días)" value={periodLen} onChange={setPeriodLen} type="number"/>
+          </div>
+          <div style={{fontSize:12,color:T.sub,lineHeight:1.5}}>Si no lo sabes, deja 28 y 5. Cuando apuntes un par de reglas, la app calculará tu media real.</div>
+        </div>
+        <RememberToggle value={rememberMe} onChange={setRememberMe} T={T}/>
+        <Btn T={T} onClick={finish} full style={{marginTop:16}}>{busy?"Guardando…":"✓ Empezar"}</Btn>
+        {err&&<div style={{fontSize:12,color:"#ff8a65",marginTop:8,textAlign:"center"}}>{err}</div>}
+      </>)}
+    </CycleSheet>
+  );
+}
+
+function CycleUnlockSheet({cycle,onClose,T}){
+  const[err,setErr]=useState("");
+  const[busy,setBusy]=useState(false);
+  const[rememberMe,setRememberMe]=useState(true);
+  const tryPin=async p=>{
+    setBusy(true);setErr("");
+    const ok=await cycle.unlock(p,rememberMe);
+    setBusy(false);
+    if(ok) onClose(); else setErr("PIN incorrecto");
+  };
+  return(
+    <CycleSheet onClose={onClose} T={T}>
+      <PinPad T={T} title="🔒 Desbloquear ciclo" subtitle="Escribe tu PIN de 6 cifras" error={err} busy={busy} onComplete={tryPin}/>
+      <RememberToggle value={rememberMe} onChange={setRememberMe} T={T}/>
+    </CycleSheet>
+  );
+}
+
+function CycleChangePinSheet({cycle,onClose,T}){
+  const[step,setStep]=useState(1);const[p1,setP1]=useState("");const[err,setErr]=useState("");const[busy,setBusy]=useState(false);
+  return(
+    <CycleSheet onClose={onClose} T={T}>
+      {step===1&&<PinPad T={T} title="Nuevo PIN" subtitle="6 cifras" onComplete={p=>{setP1(p);setStep(2);}}/>}
+      {step===2&&<PinPad T={T} title="Repite el nuevo PIN" error={err} busy={busy} onComplete={async p=>{
+        if(p!==p1){setErr("No coincide");setTimeout(()=>{setErr("");setStep(1);},900);return;}
+        setBusy(true);const ok=await cycle.changePin(p);setBusy(false);
+        if(ok) onClose(); else setErr("No se ha podido cambiar. Revisa la conexión.");
+      }}/>}
+    </CycleSheet>
+  );
+}
+
+const fmtDM=ds=>new Date(ds+"T12:00:00").toLocaleDateString("es-ES",{day:"numeric",month:"short"});
+
+/* Tarjeta de Inicio */
+function CycleHomeCard({cycle,openCycle,T}){
+  const[otherDay,setOtherDay]=useState(false);
+  const[otherDate,setOtherDate]=useState(todayStr());
+  if(cycle.status==="loading") return null;
+  if(cycle.status==="none") return(
+    <Card T={T} onClick={()=>openCycle("setup")} style={{marginBottom:20,display:"flex",alignItems:"center",gap:12,cursor:"pointer"}}>
+      <div style={{fontSize:26}}>🌙</div>
+      <div style={{flex:1}}><div style={{fontWeight:700,fontSize:14}}>Registra tu ciclo</div><div style={{fontSize:12,color:T.sub,marginTop:2}}>Para entrenar según tu fase · protegido con PIN</div></div>
+      <span style={{color:T.muted,fontSize:20}}>›</span>
+    </Card>
+  );
+  if(cycle.status==="locked") return(
+    <Card T={T} onClick={()=>openCycle("unlock")} style={{marginBottom:20,display:"flex",alignItems:"center",gap:12,cursor:"pointer"}}>
+      <div style={{fontSize:22}}>🔒</div>
+      <div style={{flex:1,fontSize:14,color:T.sub}}>Ciclo bloqueado · toca para ver tu fase</div>
+      <span style={{color:T.muted,fontSize:20}}>›</span>
+    </Card>
+  );
+  const info=cycle.info, today=todayStr();
+  const todayDaily=(cycle.data?.daily||{})[today]||{};
+  const markedToday=(cycle.data?.periods||[]).includes(today);
+  const toggleSym=s=>{const cur=todayDaily.sintomas||[];cycle.setDaily(today,{sintomas:cur.includes(s)?cur.filter(x=>x!==s):[...cur,s]});};
+  return(
+    <Card T={T} style={{marginBottom:20,border:`1px solid ${(info?.meta.color||T.accent)}44`}}>
+      {info?(
+        <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:12}}>
+          <div style={{width:46,height:46,borderRadius:14,background:info.meta.color+"22",display:"flex",alignItems:"center",justifyContent:"center",fontSize:24,flexShrink:0}}>{info.meta.emoji}</div>
+          <div style={{flex:1,minWidth:0}}>
+            <div style={{fontSize:11,color:T.sub,fontWeight:600}}>TU CICLO</div>
+            <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:17,fontWeight:800,color:info.meta.color}}>Fase {info.meta.name.toLowerCase()} · día {info.day}</div>
+            <div style={{fontSize:12,color:T.sub,marginTop:2}}>{info.phase==="retraso"?`Esperada el ${fmtDM(info.next)}`:`Próxima regla: ~${fmtDM(info.next)} (en ${info.daysToNext} días)`}</div>
+          </div>
+        </div>
+      ):<div style={{fontSize:14,color:T.sub,marginBottom:12}}>Apunta el día que empieza tu regla para calcular la fase.</div>}
+      <div style={{display:"flex",gap:8,marginBottom:otherDay?10:12}}>
+        <Btn T={T} onClick={()=>!markedToday&&cycle.markPeriod(today)} variant={markedToday?"ghost":"primary"} style={{flex:1,fontSize:13,padding:"9px 10px"}}>{markedToday?"✓ Regla apuntada hoy":"🩸 Me ha bajado hoy"}</Btn>
+        <Btn T={T} onClick={()=>setOtherDay(!otherDay)} variant="ghost" style={{fontSize:13,padding:"9px 12px"}}>Otro día</Btn>
+      </div>
+      {otherDay&&(
+        <div style={{display:"flex",gap:8,alignItems:"flex-end",marginBottom:12}}>
+          <div style={{flex:1}}><Input T={T} label="Día que empezó" value={otherDate} onChange={setOtherDate} type="date"/></div>
+          <Btn T={T} onClick={async()=>{if(otherDate&&otherDate<=today){await cycle.markPeriod(otherDate);setOtherDay(false);}}} style={{fontSize:13,padding:"11px 14px"}}>Guardar</Btn>
+        </div>
+      )}
+      <div style={{fontSize:11,color:T.sub,fontWeight:600,marginBottom:8}}>¿CÓMO ESTÁS HOY?</div>
+      <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+        {CYCLE_SYMPTOMS.map(s=><Chip key={s} T={T} color={info?.meta.color||T.accent} active={(todayDaily.sintomas||[]).includes(s)} onClick={()=>toggleSym(s)}>{s}</Chip>)}
+      </div>
+    </Card>
+  );
+}
+
+/* Tarjeta al empezar el entreno: fase, consejo, energía y síntomas */
+function CycleWorkoutCard({cycle,openCycle,T}){
+  const[hidden,setHidden]=useState(false);
+  if(hidden||!cycle||cycle.status==="loading"||cycle.status==="none") return null;
+  if(cycle.status==="locked") return(
+    <div onClick={()=>openCycle("unlock")} className="tap" style={{display:"flex",alignItems:"center",gap:8,fontSize:12,color:T.sub,marginBottom:14,cursor:"pointer"}}>🔒 Desbloquea el ciclo para ver tu fase de hoy</div>
+  );
+  const info=cycle.info; if(!info) return null;
+  const today=todayStr();
+  const d=(cycle.data?.daily||{})[today]||{};
+  const toggleSym=s=>{const cur=d.sintomas||[];cycle.setDaily(today,{sintomas:cur.includes(s)?cur.filter(x=>x!==s):[...cur,s]});};
+  const lowEnergy=d.energia&&d.energia<=2;
+  return(
+    <Card T={T} style={{marginBottom:16,border:`1px solid ${info.meta.color}55`,position:"relative"}}>
+      <button onClick={()=>setHidden(true)} className="tap" style={{position:"absolute",top:10,right:12,background:"none",border:"none",color:T.muted,fontSize:15,cursor:"pointer"}}>✕</button>
+      <div style={{fontSize:13,fontWeight:700,color:info.meta.color,marginBottom:4}}>{info.meta.emoji} Fase {info.meta.name.toLowerCase()} · día {info.day}</div>
+      <div style={{fontSize:13,color:T.text,lineHeight:1.5,marginBottom:4,paddingRight:18}}>{info.meta.tip}</div>
+      {lowEnergy&&<div style={{fontSize:13,color:"#ffb199",lineHeight:1.5,marginBottom:4}}>Hoy tienes la energía baja: prioriza la técnica y no pasa nada por quitar una serie.</div>}
+      <div style={{fontSize:11,color:T.muted,marginBottom:12}}>Orientativo: manda cómo te sientes tú.</div>
+      <div style={{fontSize:11,color:T.sub,fontWeight:600,marginBottom:8}}>ENERGÍA HOY {d.energia?`· ${ENERGY_LABELS[d.energia]}`:""}</div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:6,marginBottom:12}}>
+        {[1,2,3,4,5].map(n=>(
+          <button key={n} onClick={()=>cycle.setDaily(today,{energia:n})} className="tap" style={{height:38,borderRadius:10,cursor:"pointer",fontWeight:800,fontSize:15,
+            border:`1px solid ${d.energia===n?info.meta.color:T.border}`,background:d.energia===n?info.meta.color+"33":T.surface,color:d.energia===n?info.meta.color:T.sub}}>{n}</button>
+        ))}
+      </div>
+      <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+        {CYCLE_SYMPTOMS.map(s=><Chip key={s} T={T} color={info.meta.color} active={(d.sintomas||[]).includes(s)} onClick={()=>toggleSym(s)}>{s}</Chip>)}
+      </div>
+    </Card>
+  );
+}
+
+/* Sección de Ajustes */
+function CycleSettings({cycle,openCycle,T}){
+  const[cl,setCl]=useState("");const[pl,setPl]=useState("");
+  useEffect(()=>{if(cycle.data){setCl(String(cycle.data.cycleLen||28));setPl(String(cycle.data.periodLen||5));}},[cycle.status]);
+  const sub={fontSize:11,color:T.sub,fontWeight:600,letterSpacing:.5,marginBottom:10};
+  return(
+    <Card T={T} style={{marginBottom:16}}>
+      <div style={sub}>🌙 CICLO</div>
+      {cycle.status==="none"&&<Btn T={T} onClick={()=>openCycle("setup")} full>Configurar registro del ciclo</Btn>}
+      {cycle.status==="locked"&&<Btn T={T} onClick={()=>openCycle("unlock")} full>🔒 Desbloquear con PIN</Btn>}
+      {cycle.status==="unlocked"&&cycle.data&&(<>
+        <div style={{fontSize:13,color:T.sub,marginBottom:12}}>Duración media calculada: <b style={{color:T.text}}>{cycleLength(cycle.data)} días</b>{(cycle.data.periods||[]).length<2?" (la que pusiste, hasta que apuntes más reglas)":""}</div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
+          <Input T={T} label="Ciclo si no hay datos" value={cl} onChange={setCl} type="number"/>
+          <Input T={T} label="Regla (días)" value={pl} onChange={setPl} type="number"/>
+        </div>
+        <Btn T={T} onClick={()=>cycle.save({...cycle.data,cycleLen:Math.max(21,Math.min(40,+cl||28)),periodLen:Math.max(2,Math.min(10,+pl||5))})} variant="ghost" full style={{marginBottom:14,fontSize:13}}>Guardar duraciones</Btn>
+        <div style={sub}>REGLAS APUNTADAS</div>
+        <div style={{display:"flex",flexDirection:"column",gap:6,marginBottom:14}}>
+          {[...(cycle.data.periods||[])].sort().reverse().slice(0,12).map(p=>(
+            <div key={p} style={{display:"flex",justifyContent:"space-between",alignItems:"center",background:T.surface,borderRadius:10,padding:"8px 12px"}}>
+              <span style={{fontSize:14}}>🩸 {new Date(p+"T12:00:00").toLocaleDateString("es-ES",{day:"numeric",month:"long",year:"numeric"})}</span>
+              <button onClick={()=>{if(window.confirm("¿Borrar esta fecha?"))cycle.removePeriod(p);}} className="tap" style={{background:"none",border:"none",color:T.muted,fontSize:14,cursor:"pointer"}}>✕</button>
+            </div>
+          ))}
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
+          <Btn T={T} onClick={cycle.lock} variant="ghost" style={{fontSize:13,padding:"9px"}}>🔒 Bloquear</Btn>
+          <Btn T={T} onClick={()=>openCycle("changepin")} variant="ghost" style={{fontSize:13,padding:"9px"}}>Cambiar PIN</Btn>
+        </div>
+      </>)}
+      {(cycle.status==="unlocked"||cycle.status==="locked")&&(
+        <button onClick={()=>{if(window.confirm("¿Borrar TODOS los datos del ciclo? No se puede deshacer."))cycle.wipe();}} className="tap" style={{width:"100%",marginTop:6,background:"none",border:"none",color:"#ff6b6b",fontSize:12,cursor:"pointer"}}>Borrar todos los datos del ciclo</button>
+      )}
+    </Card>
+  );
+}
+
+/* Resumen del ciclo en una semana (para el resumen semanal y la IA) */
+function cycleWeekSummary(cycle,days){
+  if(!cycle||cycle.status!=="unlocked"||!cycle.data) return null;
+  const segs=[];const tdy=todayStr();
+  days.forEach(d=>{const ds=ymdLocal(d);if(ds>tdy)return;const inf=cycleInfo(cycle.data,ds);if(!inf)return;
+    const last=segs[segs.length-1];
+    if(last&&last.phase===inf.phase) last.to=ds; else segs.push({phase:inf.phase,from:ds,to:ds,meta:inf.meta});});
+  const daily=days.map(d=>(cycle.data.daily||{})[ymdLocal(d)]).filter(Boolean);
+  const en=daily.map(x=>x.energia).filter(Boolean);
+  const energy=en.length?Math.round(en.reduce((a,b)=>a+b,0)/en.length*10)/10:null;
+  const symCount={};daily.forEach(x=>(x.sintomas||[]).forEach(s=>{symCount[s]=(symCount[s]||0)+1;}));
+  const symptoms=Object.entries(symCount).sort((a,b)=>b[1]-a[1]);
+  if(!segs.length&&!daily.length) return null;
+  return {segs,energy,symptoms};
+}
+const cycleWeekText=cw=>{
+  if(!cw) return "";
+  const ph=cw.segs.map(s=>`fase ${s.meta.name.toLowerCase()} (${fmtDM(s.from)}${s.from!==s.to?"–"+fmtDM(s.to):""})`).join(", ");
+  return `CICLO: ${ph||"sin datos de fase"}.${cw.energy?` Energía media al entrenar: ${cw.energy}/5.`:""}${cw.symptoms.length?` Síntomas: ${cw.symptoms.map(([s,n])=>`${s} (${n} días)`).join(", ")}.`:""}`;
+};
+
+/* ─── MEJORAS DE RUTINA CON IA ─────────────────────────────────────────────────
+   La IA propone cambios; nada se aplica hasta que tú los aceptas. */
+async function saveRoutineExercisesDB(routineId,exs){
+  await sb.delete("rutina_ejercicios",`rutina_id=eq.${routineId}`);
+  for(let i=0;i<exs.length;i++){
+    const e=exs[i];
+    await sb.post("rutina_ejercicios",{rutina_id:routineId,variacion_id:e.varId,orden:i,series:e.sets,reps:String(e.reps),rir:e.rir});
+  }
+}
+
+// Historial de un ejercicio: mejor serie de cada una de las últimas sesiones
+function exerciseHistory(varId,profile,logs,sessions,exercises,n=3){
+  const dateOf={};sessions.forEach(s=>{if(s.userId===profile.id&&s.status==="done")dateOf[s.id]=s.date;});
+  const mine=logs.filter(l=>l.userId===profile.id&&l.varId===varId&&dateOf[l.sessionId]);
+  const bySess={};mine.forEach(l=>{(bySess[l.sessionId]=bySess[l.sessionId]||[]).push(l);});
+  const timed=isTimedVar(varId,exercises);
+  return Object.entries(bySess).map(([sid,ls])=>{
+    const best=ls.reduce((b,l)=>!b?l:(timed?(+l.reps>+b.reps):(+l.kg>+b.kg||(+l.kg===+b.kg&&+l.reps>+b.reps)))?l:b,null);
+    const feels=[...new Set(ls.map(l=>l.feel))].join("/");
+    return {date:dateOf[sid],txt:`${fmtDM(dateOf[sid])}: ${ls.length} series, mejor ${fmtSet(best,exercises)} (${feels})`};
+  }).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,n).map(x=>x.txt);
+}
+
+const PROPOSAL_TYPES=["series","reps","rir","sustituir","anadir","quitar"];
+
+function validateProposal(p,routinesById,exercises){
+  if(!p||!PROPOSAL_TYPES.includes(p.tipo)) return null;
+  const r=routinesById[p.rutinaId]; if(!r) return null;
+  const inRoutine=r.exercises.find(e=>String(e.varId)===String(p.varId));
+  const newVar=p.nuevoVarId?getVar(p.nuevoVarId,exercises):null;
+  if(p.tipo==="anadir"){ if(!newVar||r.exercises.find(e=>String(e.varId)===String(p.nuevoVarId))) return null; }
+  else if(!inRoutine) return null;
+  if(p.tipo==="sustituir"&&(!newVar||String(p.nuevoVarId)===String(p.varId))) return null;
+  if(["series","rir"].includes(p.tipo)&&!(Number.isFinite(+p.valor)&&+p.valor>=0&&+p.valor<=10)) return null;
+  if(p.tipo==="reps"&&!(p.valor!==undefined&&String(p.valor).trim()&&String(p.valor).length<=8)) return null;
+  return {...p,varId:p.varId?String(p.varId):p.varId,nuevoVarId:p.nuevoVarId?String(p.nuevoVarId):p.nuevoVarId};
+}
+
+function applyProposals(routine,props){
+  let exs=routine.exercises.map(e=>({...e}));
+  props.forEach(p=>{
+    if(p.tipo==="quitar") exs=exs.filter(e=>String(e.varId)!==p.varId);
+    else if(p.tipo==="anadir") exs.push({varId:p.nuevoVarId,sets:+p.series||3,reps:String(p.reps||"10"),rir:Number.isFinite(+p.rir)?+p.rir:2});
+    else exs=exs.map(e=>{
+      if(String(e.varId)!==p.varId) return e;
+      if(p.tipo==="series") return {...e,sets:+p.valor};
+      if(p.tipo==="reps") return {...e,reps:String(p.valor)};
+      if(p.tipo==="rir") return {...e,rir:+p.valor};
+      if(p.tipo==="sustituir") return {...e,varId:p.nuevoVarId};
+      return e;
+    });
+  });
+  return exs;
+}
+
+function describeProposal(p,routinesById,exercises,showRoutine){
+  const r=routinesById[p.rutinaId];
+  const cur=r.exercises.find(e=>String(e.varId)===p.varId);
+  const name=getVar(p.varId,exercises)?.name||p.varId;
+  const newName=p.nuevoVarId?(getVar(p.nuevoVarId,exercises)?.name||p.nuevoVarId):"";
+  const unit=vid=>isTimedVar(vid,exercises)?"s":"reps";
+  let t="";
+  if(p.tipo==="series") t=`${name}: ${cur.sets} → ${p.valor} series`;
+  else if(p.tipo==="reps") t=`${name}: ${cur.reps} → ${p.valor} ${unit(p.varId)}`;
+  else if(p.tipo==="rir") t=`${name}: RIR ${cur.rir} → ${p.valor}`;
+  else if(p.tipo==="sustituir") t=`Cambiar ${name} por ${newName}`;
+  else if(p.tipo==="anadir") t=`Añadir ${newName} (${+p.series||3} × ${p.reps||10} ${unit(p.nuevoVarId)})`;
+  else if(p.tipo==="quitar") t=`Quitar ${name}`;
+  return (showRoutine?`${r.emoji} ${r.name} · `:"")+t;
+}
+
+function AIRoutineProposals({routinesToReview,profile,logs,sessions,exercises,cycle,onApply,intro,T}){
+  const[loading,setLoading]=useState(false);
+  const[error,setError]=useState(null);
+  const[props,setProps]=useState(null); // [{...p, estado:"pendiente"|"aceptada"|"descartada"}]
+  const[resumen,setResumen]=useState("");
+  const[applied,setApplied]=useState(false);
+  const routinesById={};routinesToReview.forEach(r=>{routinesById[r.id]=r;});
+  const multi=routinesToReview.length>1;
+
+  const ask=async()=>{
+    setLoading(true);setError(null);setProps(null);setApplied(false);
+    const rText=routinesToReview.map(r=>`[rutinaId ${r.id}] ${r.name}\n`+r.exercises.map(e=>{
+      const v=getVar(e.varId,exercises);const h=exerciseHistory(e.varId,profile,logs,sessions,exercises);
+      return `- varId ${e.varId} | ${v?.name||e.varId} (${v?.exercise?.primary||""}) | ${e.sets} series × ${e.reps} ${isTimedVar(e.varId,exercises)?"segundos":"reps"}, RIR ${e.rir} | historial: ${h.length?h.join("; "):"sin registros"}`;
+    }).join("\n")).join("\n\n");
+    const catalog=exercises.flatMap(ex=>ex.variations.map(v=>`${v.id}: ${v.name} · ${ex.primary}${v.material?" · "+v.material:""}`)).join("\n");
+    const info=cycle&&cycle.status==="unlocked"?cycle.info:null;
+    const cycleLine=info?`CICLO: hoy está en fase ${info.meta.name.toLowerCase()} (día ${info.day} de ~${info.cycleLen}).`:"";
+    const prompt=`Eres una entrenadora personal honesta. Revisa ${multi?"estas rutinas":"esta rutina"} de ${profile.name} y propone como máximo ${multi?5:4} cambios concretos que de verdad mejoren el entrenamiento. Mejor pocos y buenos: si algo funciona, no lo toques.
+
+OBJETIVO: ${profile.objetivo||"Mejorar forma física"}
+${cycleLine}
+
+HOY ES: ${todayStr()}
+
+CÓMO LEER EL HISTORIAL:
+- "Difícil" es lo normal en una serie bien hecha cerca del fallo: es lo que se busca, NO es motivo para bajar series.
+- "Fácil" o "Bien" de forma repetida indica margen para subir repeticiones o una serie.
+- Solo propone bajar si hay "Al límite" repetido Y además el rendimiento cae (menos peso o menos repeticiones).
+- Si las repeticiones superan claramente el objetivo de la rutina, sube el objetivo de repeticiones.
+- Si el último registro de un ejercicio tiene más de 6 semanas, sus datos están anticuados: no lo cambies por ellos.
+- La fase del ciclo es solo contexto de hoy: no justifica cambios permanentes en la rutina.
+
+REGLAS:
+- Para sustituir usa SOLO un ejercicio del catálogo del MISMO grupo muscular y movimiento parecido; para añadir, SOLO ids del catálogo.
+- No propongas cambios sin datos que los apoyen. Es perfectamente válido devolver 1, 2 o ninguna propuesta.
+- "valor" debe ser un número (series o RIR) o las repeticiones como texto ("12" o "10-12").
+
+${multi?"RUTINAS":"RUTINA"}:
+${rText}
+
+CATÁLOGO DE EJERCICIOS (id: nombre · grupo · material):
+${catalog}
+
+Responde SOLO con este JSON, sin texto adicional:
+{"resumen":"una frase con la idea general","propuestas":[{"rutinaId":123,"tipo":"series|reps|rir|sustituir|anadir|quitar","varId":"id del ejercicio de la rutina (no hace falta en anadir)","nuevoVarId":"solo en sustituir y anadir","valor":"nuevo número en series, reps o rir","series":3,"reps":"10","motivo":"frase corta basada en los datos"}]}`;
+    try{
+      const res=await fetch("/.netlify/functions/claude",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({max_tokens:1200,messages:[{role:"user",content:prompt}]})});
+      const data=await res.json();
+      if(data.error) throw new Error(data.error);
+      const text=(data.content||[]).map(c=>c.text||"").join("").replace(/```json|```/g,"").trim();
+      const parsed=JSON.parse(text.slice(text.indexOf("{"),text.lastIndexOf("}")+1));
+      const valid=(parsed.propuestas||[]).map(p=>validateProposal(p,routinesById,exercises)).filter(Boolean).map(p=>({...p,estado:"pendiente",texto:describeProposal(p,routinesById,exercises,multi)}));
+      setResumen(parsed.resumen||"");setProps(valid);
+    }catch(e){setError("No se han podido generar propuestas. Inténtalo de nuevo.");}
+    setLoading(false);
+  };
+
+  const setEstado=(i,estado)=>setProps(ps=>ps.map((p,j)=>j===i?{...p,estado:p.estado===estado?"pendiente":estado}:p));
+  const accepted=(props||[]).filter(p=>p.estado==="aceptada");
+  const apply=async()=>{
+    for(const r of routinesToReview){
+      const mine=accepted.filter(p=>String(p.rutinaId)===String(r.id));
+      if(mine.length) await onApply(r.id,applyProposals(r,mine));
+    }
+    setApplied(true);
+  };
+
+  return(
+    <div>
+      {!props&&(<>
+        {intro&&<div style={{fontSize:13,color:T.sub,marginBottom:12,lineHeight:1.5}}>{intro}</div>}
+        <Btn T={T} onClick={ask} full>{loading?"Pensando…":"✨ Pedir propuestas"}</Btn>
+      </>)}
+      {error&&<div style={{fontSize:12,color:"#ff8a65",marginTop:8}}>{error}</div>}
+      {props&&(<>
+        {resumen&&<div style={{fontSize:14,lineHeight:1.5,marginBottom:12}}>{resumen}</div>}
+        {props.length===0&&<div style={{fontSize:13,color:T.sub,marginBottom:10}}>La IA no ve nada que cambiar ahora mismo. ¡Sigue así!</div>}
+        {props.map((p,i)=>(
+          <div key={i} style={{background:T.surface,border:`1px solid ${p.estado==="aceptada"?T.accent:T.border}`,borderRadius:12,padding:"10px 12px",marginBottom:8,opacity:p.estado==="descartada"||(applied&&p.estado!=="aceptada")?.45:1}}>
+            <div style={{fontSize:14,fontWeight:700,marginBottom:3}}>{p.texto}</div>
+            {p.motivo&&<div style={{fontSize:12,color:T.sub,lineHeight:1.45,marginBottom:8}}>{p.motivo}</div>}
+            {!applied&&<div style={{display:"flex",gap:6}}>
+              <button onClick={()=>setEstado(i,"aceptada")} className="tap" style={{flex:1,padding:"7px",borderRadius:9,cursor:"pointer",fontSize:12,fontWeight:700,border:`1px solid ${p.estado==="aceptada"?T.accent:T.border}`,background:p.estado==="aceptada"?T.accent:T.card,color:p.estado==="aceptada"?"#000":T.text}}>✓ Aceptar</button>
+              <button onClick={()=>setEstado(i,"descartada")} className="tap" style={{flex:1,padding:"7px",borderRadius:9,cursor:"pointer",fontSize:12,fontWeight:700,border:`1px solid ${T.border}`,background:T.card,color:T.sub}}>✕ Descartar</button>
+            </div>}
+          </div>
+        ))}
+        {applied
+          ?<div style={{fontSize:13,color:"#4ade80",fontWeight:700,marginTop:6}}>✓ Cambios aplicados a tu rutina</div>
+          :props.length>0&&<Btn T={T} onClick={()=>{if(accepted.length)apply();}} full style={{marginTop:6,opacity:accepted.length?1:.5}}>{accepted.length?`Aplicar ${accepted.length} cambio${accepted.length>1?"s":""}`:"Acepta alguna propuesta"}</Btn>}
+        <button onClick={ask} disabled={loading} className="tap" style={{marginTop:10,background:"none",border:"none",color:T.sub,fontSize:12,cursor:"pointer",padding:0}}>{loading?"Pensando…":"↻ Pedir otras propuestas"}</button>
+      </>)}
+    </div>
+  );
+}
+
 /* ─── RESUMEN SEMANAL ─────────────────────────── */
-function WeeklySummary({profile,logs,sessions,routines,exercises,T}){
+function WeeklySummary({profile,logs,sessions,routines,setRoutines,cycle,exercises,T}){
   const[offset,setOffset]=useState(0);
   const[ai,setAi]=useState(null);
   const[aiLoading,setAiLoading]=useState(false);
@@ -2140,6 +2747,8 @@ function WeeklySummary({profile,logs,sessions,routines,exercises,T}){
   const fmtD=d=>d.toLocaleDateString("es-ES",{day:"numeric",month:"short"});
   const title=offset===0?"Esta semana":offset===-1?"La semana pasada":`Semana del ${fmtD(days[0])}`;
   const DAYS=["L","M","X","J","V","S","D"];
+  const cw=cycleWeekSummary(cycle,days);
+  const weekRoutines=[...new Set(weekSess.map(x=>x.routineId).filter(id=>id!=="free"&&id!=null))].map(id=>getRoutine(id,routines)).filter(r=>r&&!r.archived&&r.exercises.length);
   const trainedDays=new Set(weekSess.map(x=>x.date));
   const today=todayStr();
 
@@ -2151,10 +2760,11 @@ function WeeklySummary({profile,logs,sessions,routines,exercises,T}){
 OBJETIVO: ${profile.objetivo||"Mejorar forma física"}
 ESTA SEMANA: ${weekSess.length} entrenos, ${weekLogs.length} series, volumen ${vol(weekLogs)} kg.
 SEMANA ANTERIOR: ${prevSess.length} entrenos, ${prevLogs.length} series, volumen ${vol(prevLogs)} kg.
+${cycleWeekText(cw)}
 MEJOR SERIE DE CADA EJERCICIO (comparada con la vez anterior):
 ${lines||"Sin ejercicios registrados"}
 
-Sé concreta y usa los datos. No inventes nada que no esté aquí. Responde SOLO con este JSON:
+Sé concreta y usa los datos. No inventes nada que no esté aquí. Si hay datos del ciclo, tenlos en cuenta con naturalidad, sin dramatizar. Responde SOLO con este JSON:
 {"valoracion":"2-3 frases valorando la semana","consejos":["consejo concreto 1 para la semana que viene","consejo concreto 2"]}`;
     try{
       const res=await fetch("/.netlify/functions/claude",{method:"POST",headers:{"Content-Type":"application/json"},
@@ -2246,6 +2856,21 @@ Sé concreta y usa los datos. No inventes nada que no esté aquí. Responde SOLO
           );})}
         </Card>
 
+        {/* Ciclo */}
+        {cw&&(
+          <Card T={T} style={{marginBottom:12}}>
+            <div style={sub}>🌙 CICLO</div>
+            {cw.segs.map((sg,i)=>(
+              <div key={i} style={{display:"flex",alignItems:"center",gap:8,fontSize:14,marginBottom:6}}>
+                <span>{sg.meta.emoji}</span><span style={{color:sg.meta.color,fontWeight:700}}>{sg.meta.name}</span>
+                <span style={{color:T.sub,fontSize:12}}>{fmtDM(sg.from)}{sg.from!==sg.to?` – ${fmtDM(sg.to)}`:""}</span>
+              </div>
+            ))}
+            {cw.energy&&<div style={{fontSize:13,color:T.sub,marginTop:6}}>Energía media al entrenar: <b style={{color:T.text}}>{cw.energy}/5</b></div>}
+            {cw.symptoms.length>0&&<div style={{fontSize:13,color:T.sub,marginTop:4}}>Síntomas: {cw.symptoms.map(([s,n])=>`${s} (${n})`).join(", ")}</div>}
+          </Card>
+        )}
+
         {/* IA */}
         <Card T={T} style={{marginBottom:12,border:`1px solid ${T.accent}33`}}>
           <div style={sub}>✨ COMENTARIO DE LA IA</div>
@@ -2261,13 +2886,23 @@ Sé concreta y usa los datos. No inventes nada que no esté aquí. Responde SOLO
           </>)}
           {aiError&&<div style={{fontSize:12,color:"#ff8a65",marginTop:8}}>{aiError}</div>}
         </Card>
+
+        {/* Propuestas para las rutinas de la semana */}
+        {weekRoutines.length>0&&setRoutines&&(
+          <Card T={T} style={{marginBottom:12}}>
+            <div style={sub}>🛠️ PROPUESTAS PARA TUS RUTINAS</div>
+            <AIRoutineProposals key={startStr} routinesToReview={weekRoutines} profile={profile} logs={logs} sessions={sessions} exercises={exercises} cycle={cycle}
+              intro={`Cambios concretos para ${weekRoutines.map(r=>r.name).join(", ")} según cómo te ha ido. Tú decides cuáles aplicar.`}
+              onApply={async(rid,exs)=>{setRoutines(prev=>prev.map(x=>x.id===rid?{...x,exercises:exs}:x));await saveRoutineExercisesDB(rid,exs);}} T={T}/>
+          </Card>
+        )}
       </>)}
     </div>
   );
 }
 
 /* ─── WORKOUT ────────────────────────────────── */
-function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exercises,onFinish,onDiscard,onPause,T}){
+function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exercises,onFinish,onDiscard,onPause,cycle,openCycle,T}){
   const[showExit,setShowExit]=useState(false);
   const rest=useRestTimer();
   const routine=getRoutine(session.routineId,routines);
@@ -2346,6 +2981,7 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
           <Btn T={T} onClick={()=>setShowExit(true)} variant="ghost" style={{fontSize:13,padding:"9px 14px"}}>Salir</Btn>
         </div>
       </div>
+      <CycleWorkoutCard cycle={cycle} openCycle={openCycle} T={T}/>
       <div style={{height:4,background:T.border,borderRadius:999,marginBottom:20}}>
         <div style={{height:"100%",width:`${progress*100}%`,background:T.accent,borderRadius:999,transition:"width .4s"}}/>
       </div>
@@ -2530,7 +3166,7 @@ function WorkoutScreen({session,profile,logs,setLogs,setLogsState,routines,exerc
 }
 
 /* ─── PROGRESS ───────────────────────────────── */
-function ProgressScreen({profile,logs,setLogs,exercises,sessions,routines,T}){
+function ProgressScreen({profile,logs,setLogs,exercises,sessions,routines,setRoutines,cycle,T}){
   const[view,setView]=useState("semana");
   const[editingLog,setEditingLog]=useState(null);
   const[editLogKg,setEditLogKg]=useState("");
@@ -2587,7 +3223,7 @@ function ProgressScreen({profile,logs,setLogs,exercises,sessions,routines,T}){
         ))}
       </div>
 
-      {view==="semana"&&<WeeklySummary profile={profile} logs={logs} sessions={sessions} routines={routines} exercises={exercises} T={T}/>}
+      {view==="semana"&&<WeeklySummary profile={profile} logs={logs} sessions={sessions} routines={routines} setRoutines={setRoutines} cycle={cycle} exercises={exercises} T={T}/>}
 
       {/* ── RESUMEN ── */}
       {view==="resumen"&&(
@@ -2819,7 +3455,7 @@ function ProgressScreen({profile,logs,setLogs,exercises,sessions,routines,T}){
 }
 
 /* ─── SETTINGS ───────────────────────────────── */
-function SettingsScreen({profile,profiles,setProfiles,onSwitchProfile,T}){
+function SettingsScreen({profile,profiles,setProfiles,onSwitchProfile,cycle,openCycle,T}){
   const[name,setName]=useState(profile.name);
   const[emoji,setEmoji]=useState(profile.emoji);
   const[accentIdx,setAccentIdx]=useState(profile.accentIdx);
@@ -2894,6 +3530,7 @@ function SettingsScreen({profile,profiles,setProfiles,onSwitchProfile,T}){
         </div>
       </Card>
 
+      {cycle&&<CycleSettings cycle={cycle} openCycle={openCycle} T={T}/>}
       <Btn T={T} onClick={save} full style={saved?{marginBottom:12,background:"#4ade80",color:"#000"}:{marginBottom:12}}>
         {saved?"✓ Guardado":"Guardar cambios"}
       </Btn>
@@ -3421,6 +4058,8 @@ export default function App(){
     if(!profile&&visibleProfiles.length===1) setProfile(visibleProfiles[0]);
   },[profiles]);
   const liveProfile=profile?profiles.find(p=>p.id===profile.id)||profile:null;
+  const cycle=useCycle(liveProfile?.id,dbReady);
+  const[cycleModal,setCycleModal]=useState(null); // setup | unlock | changepin
   const accentColor=liveProfile?(ACCENT_OPTIONS[liveProfile.accentIdx]?.val||"#c8f060"):"#c8f060";
   const T=makeTheme(accentColor);
 
@@ -3466,14 +4105,17 @@ export default function App(){
   return(
     <>
       <style>{GS(T)}</style>
+      {cycleModal==="setup"&&<CycleSetupSheet cycle={cycle} onClose={()=>setCycleModal(null)} T={T}/>}
+      {cycleModal==="unlock"&&<CycleUnlockSheet cycle={cycle} onClose={()=>setCycleModal(null)} T={T}/>}
+      {cycleModal==="changepin"&&<CycleChangePinSheet cycle={cycle} onClose={()=>setCycleModal(null)} T={T}/>}
       <div style={{position:"sticky",top:0,zIndex:100,background:T.bg+"ee",backdropFilter:"blur(12px)",borderBottom:`1px solid ${T.border}`,padding:"12px 20px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
         <div style={{fontFamily:"'Plus Jakarta Sans'",fontSize:20,fontWeight:800,letterSpacing:2,color:T.accent}}>FITLAB</div>
         <button onClick={()=>setTab("settings")} className="tap" style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:10,padding:"6px 12px",color:T.sub,fontSize:12,cursor:"pointer",fontWeight:600}}>{liveProfile.emoji} {liveProfile.name}</button>
       </div>
       {activeWorkout&&!workoutPaused?(
         activeWorkout.routineId==="free"
-          ?<FreeWorkoutScreen session={activeWorkout} profile={liveProfile} logs={logs} setLogsState={setLogsState} exercises={exercises} routines={routines} setRoutines={setRoutines} onFinish={finishWorkout} onDiscard={discardWorkout} T={T}/>
-          :<WorkoutScreen session={activeWorkout} profile={liveProfile} logs={logs} setLogs={setLogs} setLogsState={setLogsState} routines={routines} exercises={exercises} onFinish={finishWorkout} onDiscard={discardWorkout} onPause={()=>setWorkoutPaused(true)} T={T}/>
+          ?<FreeWorkoutScreen cycle={cycle} openCycle={setCycleModal} session={activeWorkout} profile={liveProfile} logs={logs} setLogsState={setLogsState} exercises={exercises} routines={routines} setRoutines={setRoutines} onFinish={finishWorkout} onDiscard={discardWorkout} T={T}/>
+          :<WorkoutScreen cycle={cycle} openCycle={setCycleModal} session={activeWorkout} profile={liveProfile} logs={logs} setLogs={setLogs} setLogsState={setLogsState} routines={routines} exercises={exercises} onFinish={finishWorkout} onDiscard={discardWorkout} onPause={()=>setWorkoutPaused(true)} T={T}/>
       ):(
         <>
           {activeWorkout&&workoutPaused&&(
@@ -3486,13 +4128,13 @@ export default function App(){
               <span style={{background:"#000",color:T.accent,borderRadius:8,padding:"4px 12px",fontSize:12}}>Volver ▶</span>
             </div>
           )}
-          {tab==="home"&&<HomeScreen profile={liveProfile} sessions={sessions} logs={logs} routines={routines} exercises={exercises} onStartWorkout={startWorkout} onGoTo={setTab} T={T}/>}
+          {tab==="home"&&<HomeScreen profile={liveProfile} sessions={sessions} logs={logs} routines={routines} exercises={exercises} onStartWorkout={startWorkout} onGoTo={setTab} cycle={cycle} openCycle={setCycleModal} T={T}/>}
           {tab==="library"&&<LibraryScreen exercises={exercises} setExercises={setExercises} T={T}/>}
-          {tab==="routines"&&<RoutinesScreen profile={liveProfile} profiles={visibleProfiles} routines={routines} setRoutines={setRoutines} exercises={exercises} setExercises={setExercises} onStartWorkout={startWorkout} T={T}/>}
+          {tab==="routines"&&<RoutinesScreen logs={logs} sessions={sessions} cycle={cycle} profile={liveProfile} profiles={visibleProfiles} routines={routines} setRoutines={setRoutines} exercises={exercises} setExercises={setExercises} onStartWorkout={startWorkout} T={T}/>}
           {tab==="calendar"&&<CalendarScreen profile={liveProfile} profiles={visibleProfiles} sessions={sessions} setSessions={setSessions} routines={routines} exercises={exercises} T={T}/>}
-          {tab==="progress"&&<ProgressScreen profile={liveProfile} logs={logs} setLogs={setLogs} exercises={exercises} sessions={sessions} routines={routines} T={T}/>}
+          {tab==="progress"&&<ProgressScreen profile={liveProfile} logs={logs} setLogs={setLogs} exercises={exercises} sessions={sessions} routines={routines} setRoutines={setRoutines} cycle={cycle} T={T}/>}
           {tab==="ia"&&<AIScreen profile={liveProfile} exercises={exercises} routines={routines} setRoutines={setRoutines} logs={logs} T={T}/>}
-          {tab==="settings"&&<SettingsScreen profile={liveProfile} profiles={profiles} setProfiles={setProfiles} onSwitchProfile={visibleProfiles.length>1?()=>setProfile(null):null} T={T}/>}
+          {tab==="settings"&&<SettingsScreen cycle={cycle} openCycle={setCycleModal} profile={liveProfile} profiles={profiles} setProfiles={setProfiles} onSwitchProfile={visibleProfiles.length>1?()=>setProfile(null):null} T={T}/>}
         </>
       )}
       {(!activeWorkout||workoutPaused)&&<NavBar tab={tab} setTab={setTab} T={T}/>}
